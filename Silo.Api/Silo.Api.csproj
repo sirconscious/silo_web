@@ -4,6 +4,21 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Silo only works on Linux (namespaces, cgroups v2). Publish
+         self-contained (see README) so root, whose PATH has no dotnet, can run it. -->
+    <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.*" />
+    <PackageReference Include="Npgsql" Version="10.0.*" />
+  </ItemGroup>
+
+  <!-- The engine looks for its bash scripts in <app folder>/helpers, and the
+       schema is applied at startup from <app folder>/Data/schema.sql. -->
+  <ItemGroup>
+    <None Include="Engine/helpers/*.sh" Link="helpers/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="Data/schema.sql" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
 
 </Project>

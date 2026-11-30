@@ -1,0 +1,133 @@
+# Silo.Api
+
+ASP.NET Core Web API for [Silo](https://github.com/sirconscious/Silo-2), the tiny
+container engine. It creates, lists, starts, stops, updates and deletes Alpine
+containers, and keeps their records and events in Postgres.
+
+## Structure
+
+```
+Silo.Api/
+├── Program.cs                     wiring: Npgsql data source, DAOs, service, CORS, error mapping
+├── Controllers/
+│   └── ContainersController.cs    HTTP endpoints, no logic
+├── Services/
+│   ├── ContainerService.cs        joins the engine and the DAOs; one action at a time (lock)
+│   └── Errors.cs                  NotFoundException (404), NotRootException (503)
+├── Dao/                           DAO pattern, plain ADO.NET (Npgsql), parameterized SQL
+│   ├── IContainerDao.cs / ContainerDao.cs
+│   └── IEventDao.cs / EventDao.cs
+├── Models/                        ContainerRecord, ContainerEvent, request bodies
+├── Data/
+│   ├── schema.sql                 tables, applied at startup (IF NOT EXISTS)
+│   └── SchemaInitializer.cs
+└── Engine/                        vendored copy of Silo-2 (see below)
+    ├── Container.cs
+    └── helpers/*.sh               + resume.sh (new)
+```
+
+Layers: **Controller → ContainerService → (Engine `Container`, DAOs) → Linux / Postgres.**
+
+### Why the engine is vendored (copied), not a project reference
+
+`Engine/` is a copy of `src/Silo/Container.cs` and `src/Silo/helpers/` from
+Silo-2 commit `369f484`. A project reference would point at a folder outside
+this repo (`../Silo2/...`), which breaks for anyone who clones only this repo,
+and Silo-2 is an executable with its own demo `Program.cs`. The API also needs
+a few engine changes (below). Every change in `Container.cs` is marked `API:`,
+so it's easy to port them back to Silo-2 later and switch to a reference then.
+
+Engine changes:
+
+- `Container.Load(id, hostname, memory, cpu, pids, ip, started)` rebuilds a
+  container from its DB record, because the constructor always makes a new ID.
+  The values go through the same checks as the setters.
+- `IsStarted` is public.
+- `Resume()` + `helpers/resume.sh`: starts a **stopped** container again with
+  the same files and IP. `start.sh` can't, because it refuses a container whose
+  files exist. `resume.sh` also recreates the cgroup and network namespace
+  when a reboot removed them.
+- `UsedIps()` is public, so the API reserves the IP at creation.
+- Hostname and memory checks use `\z` instead of `$` (a trailing `\n` passed).
+
+## Database
+
+Postgres 17 (`my-postgres` in Docker, `localhost:5433`, db `mydb`). The
+connection string is in `appsettings.json` (`ConnectionStrings:Silo`); override
+it with the env var `ConnectionStrings__Silo`.
+
+- `containers`: id (12 hex), hostname, memory, cpu_percent, max_pids, ip
+  (unique, reserved at creation), status (`created` / `running` / `stopped`),
+  created_at, updated_at, started_at, stopped_at.
+- `container_events`: id, container_id (FK, deleted with the container),
+  type, message, created_at.
+
+The status in the DB is checked against the system (the cgroup's process list)
+on every read, so after a reboot or a crash it becomes `stopped` by itself and
+a `status_changed` event is logged.
+
+## Endpoints
+
+Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
+`/openapi/v1.json`.
+
+| Method | Path | Body | Result |
+| --- | --- | --- | --- |
+| GET | `/api/health` | | `{ status, root }` |
+| GET | `/api/containers` | | list of containers |
+| GET | `/api/containers/{id}` | | one container |
+| POST | `/api/containers` | `{ hostname?, memory?, cpuPercent?, maxPids?, ip? }` | 201, status `created` (nothing runs yet) |
+| POST | `/api/containers/{id}/start` | | `created` → start, `stopped` → resume |
+| POST | `/api/containers/{id}/stop` | | kills its processes, keeps files and IP |
+| PATCH | `/api/containers/{id}/limits` | `{ memory?, cpuPercent?, maxPids? }` | applied live if running |
+| DELETE | `/api/containers/{id}` | | 204, stops and removes everything |
+| GET | `/api/containers/{id}/events?limit=100` | | events, newest first |
+
+Defaults (from the engine): hostname `silo`, memory `100M`, cpu `50`, pids
+`20`, IP = lowest free in `10.0.0.2`–`10.0.0.254`.
+
+Errors are problem details (`{ title, detail, status }`): 400 invalid value,
+404 unknown id, 409 wrong state (e.g. start a running container) or IP taken,
+503 not running as root, 500 a script or the DB failed (`detail` has the
+script's error).
+
+A container object:
+
+```json
+{
+  "id": "3f9a1c2b7d4e", "hostname": "web", "memory": "64M",
+  "cpuPercent": 30, "maxPids": 15, "ip": "10.0.0.2", "status": "running",
+  "createdAt": "...", "updatedAt": "...", "startedAt": "...", "stoppedAt": null
+}
+```
+
+## Run
+
+The engine needs root (cgroups, namespaces, network), so publish
+self-contained (root's PATH has no `dotnet`) and run with sudo:
+
+```bash
+# once: the Alpine image, from the Silo-2 repo
+sudo bash scripts/setup-alpine.sh
+
+cd Silo.Api
+DOTNET_ROOT=~/.dotnet ~/.dotnet/dotnet publish -c Release -r linux-x64 --self-contained -o ../publish
+cd ../publish && sudo ./Silo.Api
+```
+
+Without sudo (e.g. `dotnet run` while working on the frontend) the API starts,
+and create/list/get/limits on stopped containers work, but start, stop and
+delete return 503.
+
+CORS allows `http://localhost:3000` (Next.js dev server); change `Cors:Origins`
+in `appsettings.json`.
+
+## Known limitations
+
+- No web shell yet (`Container.Shell()` needs a terminal).
+- Stop is SIGKILL (engine behaviour).
+- One action at a time for all containers (a single lock). Fine for a small
+  engine; each action takes about a second.
+- The hostname and IP can't change after creation.
+- The engine's own limits apply: one image (alpine), fixed command, no port
+  publishing, at most 253 containers.

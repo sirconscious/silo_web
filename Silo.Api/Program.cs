@@ -1,6 +1,58 @@
+using Microsoft.AspNetCore.Diagnostics;
+using Npgsql;
+using Silo.Api.Dao;
+using Silo.Api.Data;
+using Silo.Api.Services;
+
 var builder = WebApplication.CreateBuilder(args);
+
+// Postgres: one shared connection pool. The DAOs open a connection per query.
+string connectionString = builder.Configuration.GetConnectionString("Silo")
+    ?? throw new InvalidOperationException("missing ConnectionStrings:Silo in appsettings.json");
+builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
+
+// DAOs and the service hold no per-request state, so one instance each.
+builder.Services.AddSingleton<IContainerDao, ContainerDao>();
+builder.Services.AddSingleton<IEventDao, EventDao>();
+builder.Services.AddSingleton<ContainerService>();
+
+builder.Services.AddControllers();
+builder.Services.AddProblemDetails();
+builder.Services.AddOpenApi();
+
+// The Next.js frontend (dev server) calls the API from the browser.
+string[] origins = builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? [];
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(origins).AllowAnyHeader().AllowAnyMethod()));
+
 var app = builder.Build();
 
-app.MapGet("/", () => "Hello World!");
+if (!Environment.IsPrivilegedProcess)
+{
+    app.Logger.LogWarning("Not running as root: listing works, but start/stop/delete will fail with 503. Run with sudo.");
+}
+
+await SchemaInitializer.ApplyAsync(app.Services.GetRequiredService<NpgsqlDataSource>());
+
+// Turns exceptions into JSON problem details with the right status code.
+app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
+{
+    Exception? e = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    (int status, string title) = e switch
+    {
+        NotFoundException => (404, "Not found"),
+        ArgumentException => (400, "Invalid value"),
+        InvalidOperationException => (409, "Not possible in the container's current state"),
+        PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } => (409, "Already exists"),
+        NotRootException => (503, "Not running as root"),
+        _ => (500, "Engine or database error"),
+    };
+    context.Response.StatusCode = status;
+    await Results.Problem(title: title, detail: e?.Message, statusCode: status).ExecuteAsync(context);
+}));
+
+app.UseCors();
+app.MapOpenApi(); // the API description, at /openapi/v1.json
+app.MapControllers();
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", root = Environment.IsPrivilegedProcess }));
 
 app.Run();
