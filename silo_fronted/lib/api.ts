@@ -1,0 +1,119 @@
+// Client for the Silo API (Silo.Api). Every call runs in the browser; the API
+// allows CORS from http://localhost:3000.
+
+export const API_URL = (process.env.NEXT_PUBLIC_SILO_API_URL ?? "http://localhost:5014").replace(
+  /\/$/,
+  "",
+)
+
+export type ContainerStatus = "created" | "running" | "stopped"
+
+export interface Container {
+  id: string
+  hostname: string
+  memory: string
+  cpuPercent: number
+  maxPids: number
+  ip: string
+  status: ContainerStatus
+  createdAt: string
+  updatedAt: string
+  startedAt: string | null
+  stoppedAt: string | null
+}
+
+export interface ContainerEvent {
+  id: number
+  containerId: string
+  type: string
+  message: string
+  createdAt: string
+}
+
+export interface Health {
+  status: string
+  root: boolean
+}
+
+export interface CreateContainerRequest {
+  hostname?: string
+  memory?: string
+  cpuPercent?: number
+  maxPids?: number
+  ip?: string
+}
+
+export interface UpdateLimitsRequest {
+  memory?: string
+  cpuPercent?: number
+  maxPids?: number
+}
+
+/** An error the API answered with (problem details), or a network failure (status 0). */
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public title: string,
+    public detail?: string,
+  ) {
+    super(detail ? `${title}: ${detail}` : title)
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init,
+      headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+      cache: "no-store",
+    })
+  } catch {
+    throw new ApiError(0, "Can't reach the Silo API", `Is it running at ${API_URL}?`)
+  }
+
+  if (!res.ok) {
+    let title = res.statusText || `HTTP ${res.status}`
+    let detail: string | undefined
+    try {
+      const body = await res.json()
+      title = body.title ?? title
+      detail = body.detail ?? undefined
+      // ASP.NET validation problems: { errors: { field: [messages] } }
+      if (!detail && body.errors) {
+        detail = Object.values(body.errors as Record<string, string[]>)
+          .flat()
+          .join(" ")
+      }
+    } catch {
+      // body wasn't JSON
+    }
+    throw new ApiError(res.status, title, detail)
+  }
+
+  if (res.status === 204) return undefined as T
+  return res.json() as Promise<T>
+}
+
+const json = (body: unknown) => JSON.stringify(body)
+
+export const api = {
+  health: () => request<Health>("/api/health"),
+  list: () => request<Container[]>("/api/containers"),
+  get: (id: string) => request<Container>(`/api/containers/${encodeURIComponent(id)}`),
+  create: (body: CreateContainerRequest) =>
+    request<Container>("/api/containers", { method: "POST", body: json(body) }),
+  start: (id: string) =>
+    request<Container>(`/api/containers/${encodeURIComponent(id)}/start`, { method: "POST" }),
+  stop: (id: string) =>
+    request<Container>(`/api/containers/${encodeURIComponent(id)}/stop`, { method: "POST" }),
+  updateLimits: (id: string, body: UpdateLimitsRequest) =>
+    request<Container>(`/api/containers/${encodeURIComponent(id)}/limits`, {
+      method: "PATCH",
+      body: json(body),
+    }),
+  remove: (id: string) =>
+    request<void>(`/api/containers/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  events: (id: string, limit = 100) =>
+    request<ContainerEvent[]>(`/api/containers/${encodeURIComponent(id)}/events?limit=${limit}`),
+}

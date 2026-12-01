@@ -1,0 +1,57 @@
+# Silo web UI
+
+Next.js + [shadcn/ui](https://ui.shadcn.com) interface for the Silo API
+(`../Silo.Api`). It lists containers, creates them, starts, stops and deletes
+them, edits their limits, and shows each container's details and event log.
+
+## Run
+
+1. Start the API as root (start/stop/delete need it):
+
+   ```bash
+   cd ../publish && sudo ./Silo.Api
+   ```
+
+2. Start the UI:
+
+   ```bash
+   npm install
+   npm run dev
+   ```
+
+   Open http://localhost:3000. The API must allow this origin (CORS
+   `Cors:Origins` in `Silo.Api/appsettings.json`, `http://localhost:3000` by default).
+
+The API URL defaults to `http://localhost:5014`. To change it, set
+`NEXT_PUBLIC_SILO_API_URL` (for example in `.env.local`).
+
+## Structure
+
+```
+app/
+├── layout.tsx                 header (API status dot), toaster
+├── page.tsx                   container list
+└── containers/[id]/page.tsx   container details + event log
+components/
+├── container-list.tsx         table, polls the API every 3 s
+├── container-details.tsx      overview card + event log, polls every 3 s
+├── container-actions.tsx      Start / Stop, Limits, Delete (with confirmation)
+├── create-container-dialog.tsx
+├── limits-dialog.tsx          sends only the changed limits
+├── status-badge.tsx
+├── api-status.tsx             health check every 10 s (online / not root / unreachable)
+└── ui/                        shadcn/ui components (generated, base-nova style)
+hooks/use-poll.ts              load + refresh while the tab is visible
+lib/
+├── api.ts                     typed client, turns problem details into ApiError
+├── toast.ts                   error toasts: "<action> failed (status): title" + detail
+└── format.ts                  dates
+```
+
+Everything talks to the API from the browser (client components); there are
+no Next.js API routes.
+
+## Not done yet
+
+- No web shell (the API has none).
+- Polling, not push: the list refreshes every 3 seconds.
