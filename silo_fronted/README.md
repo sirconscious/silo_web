@@ -2,7 +2,13 @@
 
 Next.js + [shadcn/ui](https://ui.shadcn.com) interface for the Silo API
 (`../Silo.Api`). It lists containers, creates them, starts, stops and deletes
-them, edits their limits, and shows each container's details and event log.
+them, edits their limits, shows each container's details and event log, and
+opens a web shell into running containers.
+
+The **Shell** button opens a terminal in a floating window: drag its title bar
+to move it, drag the bottom-right corner to resize it. The pop-out button moves
+the shell to its own browser window (`/containers/<id>/shell`), which fills the
+window and offers Reconnect after `exit`.
 
 ## Run
 
@@ -31,7 +37,8 @@ The API URL defaults to `http://localhost:5014`. To change it, set
 app/
 ├── layout.tsx                 header (API status dot), toaster
 ├── page.tsx                   container list
-└── containers/[id]/page.tsx   container details + event log
+├── containers/[id]/page.tsx   container details + event log
+└── containers/[id]/shell/     the shell alone, in its own browser window
 components/
 ├── container-list.tsx         table, polls the API every 3 s
 ├── container-details.tsx      overview card + event log, polls every 3 s
@@ -40,11 +47,15 @@ components/
 ├── limits-dialog.tsx          sends only the changed limits
 ├── status-badge.tsx
 ├── api-status.tsx             health check every 10 s (online / not root / unreachable)
+├── web-terminal.tsx           xterm.js terminal on the shell WebSocket
+├── shell-window.tsx           Shell button + movable, resizable terminal window
+├── shell-page.tsx             full-window shell (pop-out)
 └── ui/                        shadcn/ui components (generated, base-nova style)
 hooks/use-poll.ts              load + refresh while the tab is visible
 lib/
 ├── api.ts                     typed client, turns problem details into ApiError
 ├── toast.ts                   error toasts: "<action> failed (status): title" + detail
+├── shell.ts                   pop-out window, shell error toasts
 └── format.ts                  dates
 ```
 
@@ -53,5 +64,4 @@ no Next.js API routes.
 
 ## Not done yet
 
-- No web shell (the API has none).
 - Polling, not push: the list refreshes every 3 seconds.

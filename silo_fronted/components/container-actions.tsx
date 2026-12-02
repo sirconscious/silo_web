@@ -5,6 +5,7 @@ import { PlayIcon, SquareIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { LimitsDialog } from "@/components/limits-dialog"
+import { ShellButton } from "@/components/shell-window"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -72,6 +73,7 @@ export function ContainerActions({
           <PlayIcon /> {busy === "start" ? "Starting…" : "Start"}
         </Button>
       )}
+      {running && <ShellButton container={container} size={size} onClosed={onChanged} />}
       <LimitsDialog container={container} onChanged={onChanged} size={size} />
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogTrigger

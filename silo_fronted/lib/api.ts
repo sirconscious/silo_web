@@ -117,3 +117,9 @@ export const api = {
   events: (id: string, limit = 100) =>
     request<ContainerEvent[]>(`/api/containers/${encodeURIComponent(id)}/events?limit=${limit}`),
 }
+
+/** WebSocket URL of a container's web shell (see ShellRelay in Silo.Api). */
+export function shellUrl(id: string, cols: number, rows: number) {
+  const base = API_URL.replace(/^http/, "ws")
+  return `${base}/api/containers/${encodeURIComponent(id)}/shell?cols=${cols}&rows=${rows}`
+}

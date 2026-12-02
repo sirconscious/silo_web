@@ -1,3 +1,5 @@
+using Npgsql;
+using Silo;
 using Silo.Api.Dao;
 using Silo.Api.Models;
 
@@ -189,6 +191,44 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
         finally
         {
             Lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Opens a shell inside a running container (web shell) and logs it.
+    /// The caller owns the session and must call ShellClosedAsync at the end.
+    /// </summary>
+    public async Task<ShellSession> OpenShellAsync(string id, ushort cols, ushort rows)
+    {
+        await Lock.WaitAsync();
+        try
+        {
+            ContainerRecord record = await LoadAsync(id);
+            if (record.Status != ContainerStatus.Running)
+            {
+                throw new InvalidOperationException($"container {id} is not running");
+            }
+            RequireRoot();
+            ShellSession shell = ToEngine(record).OpenShell(cols, rows);
+            await events.InsertAsync(id, "shell_opened", "web shell");
+            return shell;
+        }
+        finally
+        {
+            Lock.Release();
+        }
+    }
+
+    /// <summary>Logs the end of a web shell. The container may be gone by then.</summary>
+    public async Task ShellClosedAsync(string id, string reason)
+    {
+        try
+        {
+            await events.InsertAsync(id, "shell_closed", reason);
+        }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.ForeignKeyViolation)
+        {
+            // the container was deleted while the shell was open
         }
     }
 

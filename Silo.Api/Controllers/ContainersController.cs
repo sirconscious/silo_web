@@ -1,4 +1,7 @@
+using System.Net.WebSockets;
+using System.Text;
 using Microsoft.AspNetCore.Mvc;
+using Silo;
 using Silo.Api.Models;
 using Silo.Api.Services;
 
@@ -10,7 +13,7 @@ namespace Silo.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/containers")]
-public class ContainersController(ContainerService service) : ControllerBase
+public class ContainersController(ContainerService service, IConfiguration config) : ControllerBase
 {
     [HttpGet]
     public Task<List<ContainerRecord>> List() => service.ListAsync();
@@ -40,6 +43,51 @@ public class ContainersController(ContainerService service) : ControllerBase
     {
         await service.DeleteAsync(id);
         return NoContent();
+    }
+
+    /// <summary>
+    /// Web shell: a WebSocket to a shell inside a running container (see
+    /// ShellRelay for the messages). cols/rows: the terminal's starting size.
+    /// </summary>
+    [HttpGet("{id}/shell")]
+    public async Task Shell(string id, [FromQuery] ushort cols = 80, [FromQuery] ushort rows = 24)
+    {
+        if (!HttpContext.WebSockets.IsWebSocketRequest)
+        {
+            throw new ArgumentException("this endpoint needs a WebSocket connection");
+        }
+        // Browsers don't apply CORS to WebSockets: without this check, any
+        // web site open in the browser could get a root shell. Tools that
+        // aren't browsers (websocat...) send no Origin and can already call
+        // the whole API.
+        string? origin = Request.Headers.Origin;
+        string[] allowed = config.GetSection("Cors:Origins").Get<string[]>() ?? [];
+        if (origin != null && !allowed.Contains(origin, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new ForbiddenOriginException(origin);
+        }
+
+        using WebSocket socket = await HttpContext.WebSockets.AcceptWebSocketAsync();
+        ShellSession shell;
+        try
+        {
+            shell = await service.OpenShellAsync(id, cols, rows);
+        }
+        catch (Exception e)
+        {
+            // The handshake is done, so the error goes in the close message
+            // (at most 123 bytes) instead of a problem details body.
+            string reason = e.Message.Length > 120 ? e.Message[..120] : e.Message;
+            while (Encoding.UTF8.GetByteCount(reason) > 123) reason = reason[..^1];
+            await ShellRelay.CloseAsync(socket, WebSocketCloseStatus.PolicyViolation, reason);
+            return;
+        }
+
+        using (shell)
+        {
+            string ended = await ShellRelay.RunAsync(socket, shell, HttpContext.RequestAborted);
+            await service.ShellClosedAsync(id, ended);
+        }
     }
 
     [HttpGet("{id}/events")]

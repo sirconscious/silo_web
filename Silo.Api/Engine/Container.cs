@@ -10,6 +10,8 @@
 //   - UsedIps() is public, so the API can reserve an IP before Start().
 //   - Hostname and memory checks end with \z instead of $ (a final "\n"
 //     passed before).
+//   - OpenShell() runs shell.sh on a pseudo-terminal (Pty.cs) for the web
+//     shell, instead of the API's own terminal (ShellSession.cs).
 //
 // Core rule: C# organizes, bash acts. This class stores the settings, checks
 // they are valid, and calls the helper scripts in the right order. The
@@ -230,6 +232,44 @@ public class Container
         // not a Silo error. If shell.sh itself fails, its message is already
         // on the terminal.
         RunScriptInteractive("shell.sh", Id);
+    }
+
+    /// <summary>
+    /// API: opens a shell inside the running container on a new pty, for the
+    /// web shell. The caller reads and writes the pty and must dispose the session.
+    /// </summary>
+    public ShellSession OpenShell(ushort cols, ushort rows)
+    {
+        if (!IsRunning)
+        {
+            throw new InvalidOperationException($"container {Id} is not running");
+        }
+        var pty = new Pty(cols, rows);
+        try
+        {
+            // bash opens the pty's slave as stdin/stdout/stderr, env -i gives
+            // the shell a clean environment (not the API's), and setsid
+            // --ctty starts a new session with the pty as its controlling
+            // terminal, so Ctrl+C and job control work. The values are
+            // passed as $1..$3, never pasted into the command string.
+            var info = new ProcessStartInfo("bash") { UseShellExecute = false };
+            info.ArgumentList.Add("-c");
+            info.ArgumentList.Add(
+                "exec env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin " +
+                "HOME=/root TERM=xterm-256color " +
+                "setsid --ctty --wait bash \"$2\" \"$3\" <>\"$1\" >&0 2>&0");
+            info.ArgumentList.Add("silo-shell"); // $0
+            info.ArgumentList.Add(pty.SlavePath);
+            info.ArgumentList.Add(Path.Combine(Helpers, "shell.sh"));
+            info.ArgumentList.Add(Id);
+            Process process = Process.Start(info) ?? throw new Exception("could not start shell.sh");
+            return new ShellSession(process, pty);
+        }
+        catch
+        {
+            pty.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Kills everything in the container. Fine if already stopped.</summary>

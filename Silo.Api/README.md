@@ -82,6 +82,7 @@ Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
 | PATCH | `/api/containers/{id}/limits` | `{ memory?, cpuPercent?, maxPids? }` | applied live if running |
 | DELETE | `/api/containers/{id}` | | 204, stops and removes everything |
 | GET | `/api/containers/{id}/events?limit=100` | | events, newest first |
+| GET (WebSocket) | `/api/containers/{id}/shell?cols=80&rows=24` | | web shell, see below |
 
 Defaults (from the engine): hostname `silo`, memory `100M`, cpu `50`, pids
 `20`, IP = lowest free in `10.0.0.2`–`10.0.0.254`.
@@ -100,6 +101,27 @@ A container object:
   "createdAt": "...", "updatedAt": "...", "startedAt": "...", "stoppedAt": null
 }
 ```
+
+## Web shell
+
+`/api/containers/{id}/shell` is a WebSocket to `/bin/sh` inside a running
+container, on a real pseudo-terminal (`Engine/Pty.cs`), so prompts, Ctrl+C,
+colors, `vi` and `top` work.
+
+- Browser to API: JSON text messages, `{"type":"input","data":"ls\r"}` and
+  `{"type":"resize","cols":120,"rows":30}`.
+- API to browser: binary messages, the raw terminal output.
+- The API closes the socket when the shell exits (code 1000), and kills the
+  shell when the browser leaves. If the shell can't open (unknown id, not
+  running, not root), the socket closes with code 1008 and the reason.
+- `shell_opened` and `shell_closed` events are logged.
+- Browsers don't apply CORS to WebSockets, so the API checks the `Origin`
+  header against `Cors:Origins` itself (403 otherwise). Without that, any web
+  page open in the browser could get a root shell.
+
+How it runs: `Container.OpenShell()` opens the pty's master, then starts
+`bash -c 'exec env -i ... setsid --ctty bash shell.sh <id> <>/dev/pts/N'`,
+so .NET never forks, like the rest of the engine (`shell.sh` is unchanged).
 
 ## Run
 
@@ -124,7 +146,6 @@ in `appsettings.json`.
 
 ## Known limitations
 
-- No web shell yet (`Container.Shell()` needs a terminal).
 - Stop is SIGKILL (engine behaviour).
 - One action at a time for all containers (a single lock). Fine for a small
   engine; each action takes about a second.

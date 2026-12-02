@@ -44,6 +44,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
         InvalidOperationException => (409, "Not possible in the container's current state"),
         PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } => (409, "Already exists"),
         NotRootException => (503, "Not running as root"),
+        ForbiddenOriginException => (403, "Forbidden"),
         _ => (500, "Engine or database error"),
     };
     context.Response.StatusCode = status;
@@ -51,6 +52,7 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 }));
 
 app.UseCors();
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(30) });
 app.MapOpenApi(); // the API description, at /openapi/v1.json
 app.MapControllers();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", root = Environment.IsPrivilegedProcess }));
