@@ -30,9 +30,19 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         <TooltipProvider>
           <header className="border-b bg-background">
             <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4">
-              <Link href="/" className="flex items-center gap-2 font-semibold">
-                <BoxesIcon className="size-5" /> Silo
-              </Link>
+              <div className="flex items-center gap-6">
+                <Link href="/" className="flex items-center gap-2 font-semibold">
+                  <BoxesIcon className="size-5" /> Silo
+                </Link>
+                <nav className="flex gap-4 text-sm text-muted-foreground">
+                  <Link href="/" className="hover:text-foreground">
+                    Containers
+                  </Link>
+                  <Link href="/monitor" className="hover:text-foreground">
+                    Monitor
+                  </Link>
+                </nav>
+              </div>
               <ApiStatus />
             </div>
           </header>

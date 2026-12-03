@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { useParams, useRouter } from "next/navigation"
-import { ArrowLeftIcon } from "lucide-react"
+import { ActivityIcon, ArrowLeftIcon } from "lucide-react"
 
 import { ContainerActions } from "@/components/container-actions"
 import { ErrorCard } from "@/components/container-list"
@@ -34,12 +34,20 @@ export function ContainerDetails() {
 
   return (
     <div className="grid gap-6">
-      <Link
-        href="/"
-        className="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-      >
-        <ArrowLeftIcon className="size-4" /> All containers
-      </Link>
+      <div className="flex items-center justify-between">
+        <Link
+          href="/"
+          className="flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeftIcon className="size-4" /> All containers
+        </Link>
+        <Link
+          href={`/monitor?id=${id}`}
+          className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+        >
+          <ActivityIcon className="size-4" /> Live usage
+        </Link>
+      </div>
 
       {container.error && !container.data ? (
         <ErrorCard error={container.error} />

@@ -13,7 +13,7 @@ namespace Silo.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/containers")]
-public class ContainersController(ContainerService service, IConfiguration config) : ControllerBase
+public class ContainersController(ContainerService service, StatsService stats, IConfiguration config) : ControllerBase
 {
     [HttpGet]
     public Task<List<ContainerRecord>> List() => service.ListAsync();
@@ -44,6 +44,10 @@ public class ContainersController(ContainerService service, IConfiguration confi
         await service.DeleteAsync(id);
         return NoContent();
     }
+
+    /// <summary>Live usage of one container (CPU, memory, network) and its processes.</summary>
+    [HttpGet("{id}/stats")]
+    public Task<ContainerStatsDetail> Stats(string id) => stats.GetOneAsync(id);
 
     /// <summary>
     /// Web shell: a WebSocket to a shell inside a running container (see

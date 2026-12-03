@@ -5,6 +5,13 @@ Next.js + [shadcn/ui](https://ui.shadcn.com) interface for the Silo API
 them, edits their limits, shows each container's details and event log, and
 opens a web shell into running containers.
 
+The **Monitor** page (`/monitor`) shows live usage, refreshed every second, a
+bit like btop: host CPU and memory, a card per container (CPU, memory and
+processes against their limits, network speed, a CPU sparkline), and for the
+selected container charts of the last minute (CPU, memory split into
+processes and cache, network, process count, each with its limit) and a
+process list like `top`.
+
 The **Shell** button opens a terminal in a floating window: drag its title bar
 to move it, drag the bottom-right corner to resize it. The pop-out button moves
 the shell to its own browser window (`/containers/<id>/shell`), which fills the
@@ -38,7 +45,8 @@ app/
 ├── layout.tsx                 header (API status dot), toaster
 ├── page.tsx                   container list
 ├── containers/[id]/page.tsx   container details + event log
-└── containers/[id]/shell/     the shell alone, in its own browser window
+├── containers/[id]/shell/     the shell alone, in its own browser window
+└── monitor/page.tsx           live usage (?id= selects a container)
 components/
 ├── container-list.tsx         table, polls the API every 3 s
 ├── container-details.tsx      overview card + event log, polls every 3 s
@@ -51,6 +59,8 @@ components/
 ├── shell-window.tsx           Shell button + movable, resizable terminal window
 ├── shell-page.tsx             full-window shell (pop-out)
 └── ui/                        shadcn/ui components (generated, base-nova style)
+components/monitor/            Monitor page: cards, meters, charts (shadcn chart / recharts),
+                               process list; history.ts keeps the last 60 s per container
 hooks/use-poll.ts              load + refresh while the tab is visible
 lib/
 ├── api.ts                     typed client, turns problem details into ApiError

@@ -15,6 +15,7 @@ builder.Services.AddSingleton(NpgsqlDataSource.Create(connectionString));
 builder.Services.AddSingleton<IContainerDao, ContainerDao>();
 builder.Services.AddSingleton<IEventDao, EventDao>();
 builder.Services.AddSingleton<ContainerService>();
+builder.Services.AddSingleton<StatsService>();
 
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
@@ -56,5 +57,7 @@ app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSecond
 app.MapOpenApi(); // the API description, at /openapi/v1.json
 app.MapControllers();
 app.MapGet("/api/health", () => Results.Ok(new { status = "ok", root = Environment.IsPrivilegedProcess }));
+// Live usage of the host and every container (the Monitor page polls it every second).
+app.MapGet("/api/stats", (StatsService stats) => stats.GetAllAsync());
 
 app.Run();

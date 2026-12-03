@@ -83,6 +83,8 @@ Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
 | DELETE | `/api/containers/{id}` | | 204, stops and removes everything |
 | GET | `/api/containers/{id}/events?limit=100` | | events, newest first |
 | GET (WebSocket) | `/api/containers/{id}/shell?cols=80&rows=24` | | web shell, see below |
+| GET | `/api/stats` | | live usage of the host and every container |
+| GET | `/api/containers/{id}/stats` | | live usage of one container + its processes |
 
 Defaults (from the engine): hostname `silo`, memory `100M`, cpu `50`, pids
 `20`, IP = lowest free in `10.0.0.2`–`10.0.0.254`.
@@ -101,6 +103,24 @@ A container object:
   "createdAt": "...", "updatedAt": "...", "startedAt": "...", "stoppedAt": null
 }
 ```
+
+## Live usage (stats)
+
+`Services/StatsService.cs` only reads files the kernel keeps up to date, so it
+needs no script, no lock and (mostly) no root:
+
+- the container's cgroup `/sys/fs/cgroup/silo/<id>`: `cpu.stat` (usage,
+  throttling), `memory.current` / `memory.max` / `memory.peak` / `memory.stat`
+  (processes vs cache vs kernel) / `memory.events` (OOM kills),
+  `pids.current` / `pids.max`;
+- the host end of its network cable, `/sys/class/net/veth<first 8 of id>/statistics`
+  (what the host receives, the container sent);
+- `/proc/<pid>/stat`, `status`, `cmdline` for each process of the cgroup, and
+  `/proc/stat`, `/proc/meminfo`, `/proc/loadavg` for the host.
+
+CPU % (percent of one core, like `top`) and bytes per second are the change
+since the previous sample, which the service keeps in memory. Disk I/O isn't
+shown: the `io` controller isn't enabled for the silo cgroups.
 
 ## Web shell
 

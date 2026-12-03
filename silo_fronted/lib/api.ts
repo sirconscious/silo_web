@@ -123,3 +123,65 @@ export function shellUrl(id: string, cols: number, rows: number) {
   const base = API_URL.replace(/^http/, "ws")
   return `${base}/api/containers/${encodeURIComponent(id)}/shell?cols=${cols}&rows=${rows}`
 }
+
+// Live usage (GET /api/stats and /api/containers/{id}/stats).
+
+export interface HostStats {
+  cpuCount: number
+  cpuPercent: number
+  memoryTotalBytes: number
+  memoryUsedBytes: number
+  loadAverage: number[]
+}
+
+export interface ContainerStats {
+  id: string
+  hostname: string
+  status: ContainerStatus
+  /** Percent of one CPU core, like top (200 = two cores). */
+  cpuPercent: number
+  cpuLimitPercent: number
+  cpuThrottledCount: number
+  memoryBytes: number
+  memoryLimitBytes: number | null
+  memoryPeakBytes: number
+  memoryAnonBytes: number
+  memoryFileBytes: number
+  memoryKernelBytes: number
+  oomKills: number
+  pids: number
+  pidsLimit: number | null
+  netRxBytes: number
+  netTxBytes: number
+  netRxBytesPerSec: number
+  netTxBytesPerSec: number
+}
+
+export interface ProcessStats {
+  pid: number
+  containerPid: number | null
+  name: string
+  command: string
+  state: string
+  cpuPercent: number
+  memoryBytes: number
+  threads: number
+}
+
+export interface StatsSnapshot {
+  time: string
+  host: HostStats
+  containers: ContainerStats[]
+}
+
+export interface ContainerStatsDetail {
+  time: string
+  container: ContainerStats
+  processes: ProcessStats[]
+}
+
+export const statsApi = {
+  all: () => request<StatsSnapshot>("/api/stats"),
+  one: (id: string) =>
+    request<ContainerStatsDetail>(`/api/containers/${encodeURIComponent(id)}/stats`),
+}
