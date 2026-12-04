@@ -10,3 +10,9 @@ public class NotRootException()
 /// <summary>A WebSocket from a web page not listed in Cors:Origins. Returned as 403.</summary>
 public class ForbiddenOriginException(string origin)
     : Exception($"origin {origin} is not allowed (see Cors:Origins in appsettings.json)");
+
+/// <summary>apk failed (unknown package, network...). Returned as 422 with apk's output.</summary>
+public class PackageException(string message, string output) : Exception(message)
+{
+    public string Output { get; } = output;
+}

@@ -13,7 +13,8 @@ namespace Silo.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/containers")]
-public class ContainersController(ContainerService service, StatsService stats, IConfiguration config) : ControllerBase
+public class ContainersController(
+    ContainerService service, StatsService stats, PackageService packages, IConfiguration config) : ControllerBase
 {
     [HttpGet]
     public Task<List<ContainerRecord>> List() => service.ListAsync();
@@ -44,6 +45,23 @@ public class ContainersController(ContainerService service, StatsService stats, 
         await service.DeleteAsync(id);
         return NoContent();
     }
+
+    /// <summary>Alpine packages installed in a running container (apk).</summary>
+    [HttpGet("{id}/packages")]
+    public Task<List<PackageInfo>> Packages(string id) => packages.ListAsync(id);
+
+    /// <summary>Searches the Alpine repositories (name or description).</summary>
+    [HttpGet("{id}/packages/search")]
+    public Task<List<PackageInfo>> SearchPackages(string id, [FromQuery] string q) => packages.SearchAsync(id, q);
+
+    /// <summary>Installs packages (apk add). 422 with apk's output if it fails.</summary>
+    [HttpPost("{id}/packages")]
+    public Task<PackageChangeResult> InstallPackages(string id, InstallPackagesRequest request) =>
+        packages.InstallAsync(id, request.Packages);
+
+    /// <summary>Removes a package (apk del).</summary>
+    [HttpDelete("{id}/packages/{name}")]
+    public Task<PackageChangeResult> RemovePackage(string id, string name) => packages.RemoveAsync(id, name);
 
     /// <summary>Live usage of one container (CPU, memory, network) and its processes.</summary>
     [HttpGet("{id}/stats")]

@@ -55,6 +55,8 @@ export class ApiError extends Error {
     public status: number,
     public title: string,
     public detail?: string,
+    /** apk's output, when a package operation failed (422). */
+    public output?: string,
   ) {
     super(detail ? `${title}: ${detail}` : title)
   }
@@ -75,10 +77,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     let title = res.statusText || `HTTP ${res.status}`
     let detail: string | undefined
+    let output: string | undefined
     try {
       const body = await res.json()
       title = body.title ?? title
       detail = body.detail ?? undefined
+      output = body.output ?? undefined
       // ASP.NET validation problems: { errors: { field: [messages] } }
       if (!detail && body.errors) {
         detail = Object.values(body.errors as Record<string, string[]>)
@@ -88,7 +92,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // body wasn't JSON
     }
-    throw new ApiError(res.status, title, detail)
+    throw new ApiError(res.status, title, detail, output)
   }
 
   if (res.status === 204) return undefined as T
@@ -184,4 +188,34 @@ export const statsApi = {
   all: () => request<StatsSnapshot>("/api/stats"),
   one: (id: string) =>
     request<ContainerStatsDetail>(`/api/containers/${encodeURIComponent(id)}/stats`),
+}
+
+// Alpine packages (apk) inside a running container.
+
+export interface PackageInfo {
+  name: string
+  version: string
+  description: string
+  installed: boolean
+  /** Installed on purpose, not only as a dependency. */
+  explicit: boolean
+}
+
+export interface PackageChangeResult {
+  output: string
+  installed: PackageInfo[]
+}
+
+const pkgPath = (id: string) => `/api/containers/${encodeURIComponent(id)}/packages`
+
+export const packagesApi = {
+  list: (id: string) => request<PackageInfo[]>(pkgPath(id)),
+  search: (id: string, q: string) =>
+    request<PackageInfo[]>(`${pkgPath(id)}/search?q=${encodeURIComponent(q)}`),
+  install: (id: string, packages: string[]) =>
+    request<PackageChangeResult>(pkgPath(id), { method: "POST", body: json({ packages }) }),
+  remove: (id: string, name: string) =>
+    request<PackageChangeResult>(`${pkgPath(id)}/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
 }

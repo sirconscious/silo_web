@@ -10,6 +10,8 @@
 //   - UsedIps() is public, so the API can reserve an IP before Start().
 //   - Hostname and memory checks end with \z instead of $ (a final "\n"
 //     passed before).
+//   - Packages() runs packages.sh (apk list/search/add/del inside the
+//     container) and returns its output instead of only checking it.
 //   - OpenShell() runs shell.sh on a pseudo-terminal (Pty.cs) for the web
 //     shell, instead of the API's own terminal (ShellSession.cs).
 //
@@ -270,6 +272,33 @@ public class Container
             pty.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// API: runs apk inside the running container (packages.sh). Returns the
+    /// exit code and apk's output; the caller decides what a failure means
+    /// (e.g. "no such package" is the user's mistake, not a Silo error).
+    /// </summary>
+    public (int ExitCode, string Output) Packages(string action, params string[] names)
+    {
+        if (!IsRunning)
+        {
+            throw new InvalidOperationException($"container {Id} is not running");
+        }
+        ProcessStartInfo info = MakeStartInfo("packages.sh", [Id, action, .. names]);
+        info.RedirectStandardOutput = true;
+        info.RedirectStandardError = true;
+        using Process process = Process.Start(info) ?? throw new Exception("could not start packages.sh");
+        // Both pipes at once (see RunScript).
+        Task<string> stdout = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderr = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(TimeSpan.FromMinutes(5)))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new Exception("packages.sh took more than 5 minutes");
+        }
+        Task.WaitAll(stdout, stderr);
+        return (process.ExitCode, (stdout.Result + stderr.Result).Trim());
     }
 
     /// <summary>Kills everything in the container. Fine if already stopped.</summary>

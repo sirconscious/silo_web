@@ -16,6 +16,7 @@ builder.Services.AddSingleton<IContainerDao, ContainerDao>();
 builder.Services.AddSingleton<IEventDao, EventDao>();
 builder.Services.AddSingleton<ContainerService>();
 builder.Services.AddSingleton<StatsService>();
+builder.Services.AddSingleton<PackageService>();
 
 builder.Services.AddControllers();
 builder.Services.AddProblemDetails();
@@ -46,10 +47,14 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
         PostgresException { SqlState: PostgresErrorCodes.UniqueViolation } => (409, "Already exists"),
         NotRootException => (503, "Not running as root"),
         ForbiddenOriginException => (403, "Forbidden"),
+        PackageException => (422, "Package operation failed"),
         _ => (500, "Engine or database error"),
     };
     context.Response.StatusCode = status;
-    await Results.Problem(title: title, detail: e?.Message, statusCode: status).ExecuteAsync(context);
+    // apk's output tells the user what went wrong (e.g. "no such package").
+    var extensions = e is PackageException pe ? new Dictionary<string, object?> { ["output"] = pe.Output } : null;
+    await Results.Problem(title: title, detail: e?.Message, statusCode: status, extensions: extensions)
+        .ExecuteAsync(context);
 }));
 
 app.UseCors();

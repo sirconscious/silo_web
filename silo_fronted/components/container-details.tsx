@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation"
 import { ActivityIcon, ArrowLeftIcon } from "lucide-react"
 
 import { ContainerActions } from "@/components/container-actions"
+import { PackagesCard } from "@/components/packages-card"
 import { ErrorCard } from "@/components/container-list"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
@@ -55,6 +56,14 @@ export function ContainerDetails() {
         <Skeleton className="h-48 w-full" />
       ) : (
         <Overview c={container.data} onChanged={reload} onDeleted={() => router.push("/")} />
+      )}
+
+      {container.data?.status === "running" && (
+        <PackagesCard
+          key={`${id}-${container.data.startedAt}`}
+          containerId={id}
+          onChanged={events.reload}
+        />
       )}
 
       {container.data && (

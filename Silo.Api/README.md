@@ -83,6 +83,10 @@ Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
 | DELETE | `/api/containers/{id}` | | 204, stops and removes everything |
 | GET | `/api/containers/{id}/events?limit=100` | | events, newest first |
 | GET (WebSocket) | `/api/containers/{id}/shell?cols=80&rows=24` | | web shell, see below |
+| GET | `/api/containers/{id}/packages` | | installed Alpine packages |
+| GET | `/api/containers/{id}/packages/search?q=jq` | | search the Alpine repositories |
+| POST | `/api/containers/{id}/packages` | `{ packages: ["htop","curl"] }` | `apk add`, returns its output + the new list |
+| DELETE | `/api/containers/{id}/packages/{name}` | | `apk del` |
 | GET | `/api/stats` | | live usage of the host and every container |
 | GET | `/api/containers/{id}/stats` | | live usage of one container + its processes |
 
@@ -103,6 +107,23 @@ A container object:
   "createdAt": "...", "updatedAt": "...", "startedAt": "...", "stoppedAt": null
 }
 ```
+
+## Packages
+
+The image is Alpine: BusyBox gives the basic commands, and apk installs the
+rest (bash, curl, htop, vim...). `helpers/packages.sh` finds the container's
+PID 1 like `shell.sh`, joins its cgroup (so apk counts against its limits),
+and runs apk inside it with `nsenter`. The first search or install downloads
+the package index (`apk update`).
+
+- Package names are checked twice (C# and bash): lowercase letters, digits
+  and `. _ + -`, not starting with `-`, at most 20 at once. They are passed
+  as arguments, never through a shell.
+- A failed apk (unknown package, no network) returns 422 with apk's output
+  in `output`.
+- The base system (busybox, apk-tools, musl, alpine-baselayout...) can't be removed.
+- Installs and removals are logged (`packages_installed`, `packages_removed`).
+- apk can take seconds, so it doesn't hold the API's global lock.
 
 ## Live usage (stats)
 

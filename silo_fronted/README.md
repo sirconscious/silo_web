@@ -5,6 +5,11 @@ Next.js + [shadcn/ui](https://ui.shadcn.com) interface for the Silo API
 them, edits their limits, shows each container's details and event log, and
 opens a web shell into running containers.
 
+A running container's page has a **Packages** card: one-click installs of
+common tools missing from BusyBox (bash, curl, htop, vim, git, python3,
+iproute2...), a search of the Alpine repositories, the installed packages
+(with Remove), and apk's output.
+
 The **Monitor** page (`/monitor`) shows live usage, refreshed every second, a
 bit like btop: host CPU and memory, a card per container (CPU, memory and
 processes against their limits, network speed, a CPU sparkline), and for the
@@ -53,6 +58,7 @@ components/
 ├── container-actions.tsx      Start / Stop, Limits, Delete (with confirmation)
 ├── create-container-dialog.tsx
 ├── limits-dialog.tsx          sends only the changed limits
+├── packages-card.tsx          install / search / remove Alpine packages (apk)
 ├── status-badge.tsx
 ├── app-sidebar.tsx            shadcn Sidebar (collapses to icons, Ctrl/Cmd+B): pages + containers
 ├── api-status.tsx             sidebar footer: health check every 10 s (online / not root / unreachable)
