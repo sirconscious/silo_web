@@ -42,7 +42,7 @@ The API URL defaults to `http://localhost:5014`. To change it, set
 
 ```
 app/
-├── layout.tsx                 header (API status dot), toaster
+├── layout.tsx                 collapsible sidebar + top bar, toaster
 ├── page.tsx                   container list
 ├── containers/[id]/page.tsx   container details + event log
 ├── containers/[id]/shell/     the shell alone, in its own browser window
@@ -54,7 +54,8 @@ components/
 ├── create-container-dialog.tsx
 ├── limits-dialog.tsx          sends only the changed limits
 ├── status-badge.tsx
-├── api-status.tsx             health check every 10 s (online / not root / unreachable)
+├── app-sidebar.tsx            shadcn Sidebar (collapses to icons, Ctrl/Cmd+B): pages + containers
+├── api-status.tsx             sidebar footer: health check every 10 s (online / not root / unreachable)
 ├── web-terminal.tsx           xterm.js terminal on the shell WebSocket
 ├── shell-window.tsx           Shell button + movable, resizable terminal window
 ├── shell-page.tsx             full-window shell (pop-out)

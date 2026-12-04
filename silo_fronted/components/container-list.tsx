@@ -58,8 +58,8 @@ export function ContainerList() {
                   <TableHead>IP</TableHead>
                   <TableHead>Memory</TableHead>
                   <TableHead>CPU</TableHead>
-                  <TableHead>PIDs</TableHead>
-                  <TableHead>Created</TableHead>
+                  <TableHead className="hidden xl:table-cell">PIDs</TableHead>
+                  <TableHead className="hidden xl:table-cell">Created</TableHead>
                   <TableHead className="pr-4 text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
@@ -94,8 +94,8 @@ export function ContainerList() {
                     <TableCell className="font-mono text-xs">{c.ip}</TableCell>
                     <TableCell>{c.memory}</TableCell>
                     <TableCell>{c.cpuPercent}%</TableCell>
-                    <TableCell>{c.maxPids}</TableCell>
-                    <TableCell className="text-muted-foreground" title={c.createdAt}>
+                    <TableCell className="hidden xl:table-cell">{c.maxPids}</TableCell>
+                    <TableCell className="hidden text-muted-foreground xl:table-cell" title={c.createdAt}>
                       {formatRelative(c.createdAt)}
                     </TableCell>
                     <TableCell className="pr-4">

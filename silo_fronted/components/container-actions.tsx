@@ -63,7 +63,7 @@ export function ContainerActions({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div className="flex items-center gap-2">
       {running ? (
         <Button variant="outline" size={size} disabled={busy !== null} onClick={() => run("stop")}>
           <SquareIcon /> {busy === "stop" ? "Stopping…" : "Stop"}
