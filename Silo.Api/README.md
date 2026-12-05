@@ -10,7 +10,8 @@ containers, and keeps their records and events in Postgres.
 Silo.Api/
 ├── Program.cs                     wiring: Npgsql data source, DAOs, service, CORS, error mapping
 ├── Controllers/
-│   └── ContainersController.cs    HTTP endpoints, no logic
+│   ├── ContainersController.cs    HTTP endpoints, no logic
+│   └── EventsController.cs        events of every container: pages, filters, CSV export
 ├── Services/
 │   ├── ContainerService.cs        joins the engine and the DAOs; one action at a time (lock)
 │   └── Errors.cs                  NotFoundException (404), NotRootException (503)
@@ -60,7 +61,8 @@ it with the env var `ConnectionStrings__Silo`.
   (unique, reserved at creation), status (`created` / `running` / `stopped`),
   created_at, updated_at, started_at, stopped_at.
 - `container_events`: id, container_id (FK, deleted with the container),
-  type, message, created_at.
+  type, message, created_at. Indexes: `(container_id, id)`, `(type, id)` and a
+  trigram index on `message` (pg_trgm) for the Logs search.
 
 The status in the DB is checked against the system (the cgroup's process list)
 on every read, so after a reboot or a crash it becomes `stopped` by itself and
@@ -87,6 +89,9 @@ Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
 | GET | `/api/containers/{id}/packages/search?q=jq` | | search the Alpine repositories |
 | POST | `/api/containers/{id}/packages` | `{ packages: ["htop","curl"] }` | `apk add`, returns its output + the new list |
 | DELETE | `/api/containers/{id}/packages/{name}` | | `apk del` |
+| GET | `/api/events?containerId&type&from&to&q&before&after&last&limit` | | one page of every container's events, see Logs |
+| GET | `/api/events/types` | | the event types that exist |
+| GET | `/api/events/export.csv?<same filters>` | | every matching event as CSV (streamed) |
 | GET | `/api/stats` | | live usage of the host and every container |
 | GET | `/api/containers/{id}/stats` | | live usage of one container + its processes |
 
@@ -124,6 +129,29 @@ the package index (`apk update`).
 - The base system (busybox, apk-tools, musl, alpine-baselayout...) can't be removed.
 - Installs and removals are logged (`packages_installed`, `packages_removed`).
 - apk can take seconds, so it doesn't hold the API's global lock.
+
+## Logs (events of every container)
+
+`GET /api/events` returns `{ items, total, offset, hasNewer, hasOlder }`,
+newest first, `limit` 1–200 (default 50).
+
+- **Pages use a cursor, not OFFSET**: `before={id}` is the next (older) page,
+  `after={id}` the previous (newer) one, `last=true` the oldest page, nothing
+  the newest. Postgres walks the primary key (or `(container_id, id)` /
+  `(type, id)`) from the cursor, so page 4000 costs the same as page 1 (about
+  1 ms for the rows). `total` and `offset` (events newer than the page, for
+  "page X of Y") come from one count query over the filtered rows.
+- Filters, all optional and combined: `containerId`, `type` (repeat it for
+  several), `from` / `to` (ISO timestamps, `to` exclusive), `q` (text in the
+  message or the hostname, case-insensitive; `%` and `_` are literal). All
+  values are SQL parameters.
+- `export.csv` takes the same filters and streams every matching row from
+  Postgres straight to the response (nothing is held in memory): columns
+  `id,time,container_id,hostname,type,message`, RFC 4180 quoting, and a `'`
+  before a field starting with `= + - @` so spreadsheets don't run it as a formula.
+
+Tested with 200,000 events: a page in 15–40 ms with filters, ~100 ms when the
+whole table is counted, a search in 5–100 ms, the full export (16 MB) in ~1 s.
 
 ## Live usage (stats)
 

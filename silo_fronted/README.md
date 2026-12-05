@@ -17,6 +17,11 @@ selected container charts of the last minute (CPU, memory split into
 processes and cache, network, process count, each with its limit) and a
 process list like `top`.
 
+The **Logs** page (`/logs`) lists the events of every container, newest
+first, paged by the API (Newer / Older / first / last, 25–200 rows). Filter by
+container, type, dates and text; the filters and the page are in the URL.
+**Export CSV** downloads every event matching the filters.
+
 The **Shell** button opens a terminal in a floating window: drag its title bar
 to move it, drag the bottom-right corner to resize it. The pop-out button moves
 the shell to its own browser window (`/containers/<id>/shell`), which fills the
@@ -51,7 +56,8 @@ app/
 ├── page.tsx                   container list
 ├── containers/[id]/page.tsx   container details + event log
 ├── containers/[id]/shell/     the shell alone, in its own browser window
-└── monitor/page.tsx           live usage (?id= selects a container)
+├── monitor/page.tsx           live usage (?id= selects a container)
+└── logs/page.tsx              events of every container (filters + page in the URL)
 components/
 ├── container-list.tsx         table, polls the API every 3 s
 ├── container-details.tsx      overview card + event log, polls every 3 s
@@ -68,6 +74,7 @@ components/
 └── ui/                        shadcn/ui components (generated, base-nova style)
 components/monitor/            Monitor page: cards, meters, charts (shadcn chart / recharts),
                                process list; history.ts keeps the last 60 s per container
+components/logs/logs-page.tsx  Logs page: filters, table, shadcn Pagination, Export CSV
 hooks/use-poll.ts              load + refresh while the tab is visible
 lib/
 ├── api.ts                     typed client, turns problem details into ApiError

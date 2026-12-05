@@ -32,3 +32,19 @@ CREATE TABLE IF NOT EXISTS container_events (
 
 CREATE INDEX IF NOT EXISTS container_events_container_id_idx
     ON container_events (container_id, id);
+
+-- The Logs page filters by type and pages by id (newest first).
+CREATE INDEX IF NOT EXISTS container_events_type_idx
+    ON container_events (type, id);
+
+-- Text search in messages (Logs page): a trigram index makes ILIKE '%text%'
+-- fast. Needs the pg_trgm extension; without the right to create it, the
+-- search still works, only slower.
+DO $$
+BEGIN
+    CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    CREATE INDEX IF NOT EXISTS container_events_message_trgm_idx
+        ON container_events USING gin (message gin_trgm_ops);
+EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
+    RAISE NOTICE 'pg_trgm not available: the Logs search will scan the events';
+END $$;

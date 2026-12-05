@@ -219,3 +219,50 @@ export const packagesApi = {
       method: "DELETE",
     }),
 }
+
+// Events of every container (the Logs page): GET /api/events, server-side pages.
+
+export interface EventRow extends ContainerEvent {
+  hostname: string
+}
+
+export interface EventPage {
+  /** Newest first. */
+  items: EventRow[]
+  /** Events matching the filters, all pages together. */
+  total: number
+  /** How many matching events are newer than this page. */
+  offset: number
+  hasNewer: boolean
+  hasOlder: boolean
+}
+
+export interface EventFilters {
+  containerId?: string
+  type?: string
+  /** ISO timestamps; `to` is exclusive. */
+  from?: string
+  to?: string
+  q?: string
+}
+
+/** Which page: the newest (nothing), older than an id, newer than an id, or the oldest. */
+export type EventCursor = { before?: number; after?: number; last?: boolean }
+
+function eventQuery(filters: EventFilters, extra: Record<string, string | number | boolean | undefined> = {}) {
+  const params = new URLSearchParams()
+  const all: Record<string, string | number | boolean | undefined> = { ...filters, ...extra }
+  for (const [k, v] of Object.entries(all)) {
+    if (v !== undefined && v !== "" && v !== false) params.set(k, String(v))
+  }
+  const s = params.toString()
+  return s ? `?${s}` : ""
+}
+
+export const eventsApi = {
+  page: (filters: EventFilters, cursor: EventCursor, limit: number, init?: RequestInit) =>
+    request<EventPage>(`/api/events${eventQuery(filters, { ...cursor, limit })}`, init),
+  types: () => request<string[]>("/api/events/types"),
+  /** Download link: every matching event as CSV (streamed by the API). */
+  exportUrl: (filters: EventFilters) => `${API_URL}/api/events/export.csv${eventQuery(filters)}`,
+}

@@ -3,7 +3,7 @@
 import { Suspense } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { ActivityIcon, BoxesIcon, ContainerIcon } from "lucide-react"
+import { ActivityIcon, BoxesIcon, ContainerIcon, ScrollTextIcon } from "lucide-react"
 
 import { ApiStatus } from "@/components/api-status"
 import {
@@ -119,6 +119,16 @@ function Nav({ pathname }: { pathname: string }) {
             >
               <ActivityIcon />
               <span>Monitor</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              render={<Link href="/logs" />}
+              isActive={pathname.startsWith("/logs")}
+              tooltip="Logs"
+            >
+              <ScrollTextIcon />
+              <span>Logs</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
