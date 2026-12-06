@@ -14,7 +14,7 @@ namespace Silo.Api.Controllers;
 [ApiController]
 [Route("api/containers")]
 public class ContainersController(
-    ContainerService service, StatsService stats, PackageService packages, IConfiguration config) : ControllerBase
+    ContainerService service, StatsService stats, PackageService packages, ReportService reports, IConfiguration config) : ControllerBase
 {
     [HttpGet]
     public Task<List<ContainerRecord>> List() => service.ListAsync();
@@ -34,6 +34,16 @@ public class ContainersController(
 
     [HttpPost("{id}/stop")]
     public Task<ContainerRecord> Stop(string id) => service.StopAsync(id);
+
+    /// <summary>PDF report of one container (settings, usage, processes, packages, events).</summary>
+    [HttpGet("{id}/report.pdf")]
+    public async Task<IActionResult> Report(string id, CancellationToken token)
+    {
+        byte[] pdf = await reports.BuildAsync(id, token);
+        ContainerRecord r = await service.GetAsync(id);
+        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+        return File(pdf, "application/pdf", $"silo-{r.Hostname}-{stamp}.pdf");
+    }
 
     [HttpPatch("{id}/limits")]
     public Task<ContainerRecord> UpdateLimits(string id, UpdateLimitsRequest request) =>

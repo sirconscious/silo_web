@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation"
 import { ActivityIcon, ArrowLeftIcon } from "lucide-react"
 
 import { ContainerActions } from "@/components/container-actions"
+import { ExportPdfButton } from "@/components/export-pdf-button"
 import { PackagesCard } from "@/components/packages-card"
 import { ErrorCard } from "@/components/container-list"
 import { StatusBadge } from "@/components/status-badge"
@@ -165,12 +166,15 @@ function Overview({
             Alpine container · updated {formatRelative(c.updatedAt)}
           </CardDescription>
         </div>
-        <ContainerActions
-          container={c}
-          onChanged={onChanged}
-          onDeleted={onDeleted}
-          size="default"
-        />
+        <div className="flex flex-wrap items-center gap-2">
+          <ExportPdfButton containerId={c.id} />
+          <ContainerActions
+            container={c}
+            onChanged={onChanged}
+            onDeleted={onDeleted}
+            size="default"
+          />
+        </div>
       </CardHeader>
       <CardContent>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">

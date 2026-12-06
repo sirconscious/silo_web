@@ -5,6 +5,7 @@ import { BoxIcon, RefreshCwIcon } from "lucide-react"
 
 import { ContainerActions } from "@/components/container-actions"
 import { CreateContainerDialog } from "@/components/create-container-dialog"
+import { ExportPdfButton } from "@/components/export-pdf-button"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -41,6 +42,7 @@ export function ContainerList() {
           <Button variant="ghost" size="icon" onClick={reload} aria-label="Refresh">
             <RefreshCwIcon />
           </Button>
+          <ExportPdfButton />
           <CreateContainerDialog onCreated={reload} />
         </div>
       </div>

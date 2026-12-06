@@ -14,6 +14,8 @@ Silo.Api/
 │   └── EventsController.cs        events of every container: pages, filters, CSV export
 ├── Services/
 │   ├── ContainerService.cs        joins the engine and the DAOs; one action at a time (lock)
+│   ├── ReportService.cs           gathers the PDF report's data (usage, processes, packages, events)
+│   ├── ReportDocument.cs          the PDF layout (QuestPDF)
 │   └── Errors.cs                  NotFoundException (404), NotRootException (503)
 ├── Dao/                           DAO pattern, plain ADO.NET (Npgsql), parameterized SQL
 │   ├── IContainerDao.cs / ContainerDao.cs
@@ -92,6 +94,8 @@ Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
 | GET | `/api/events?containerId&type&from&to&q&before&after&last&limit` | | one page of every container's events, see Logs |
 | GET | `/api/events/types` | | the event types that exist |
 | GET | `/api/events/export.csv?<same filters>` | | every matching event as CSV (streamed) |
+| GET | `/api/report.pdf` | | PDF report of every container, see Report |
+| GET | `/api/containers/{id}/report.pdf` | | PDF report of one container |
 | GET | `/api/stats` | | live usage of the host and every container |
 | GET | `/api/containers/{id}/stats` | | live usage of one container + its processes |
 
@@ -152,6 +156,25 @@ newest first, `limit` 1–200 (default 50).
 
 Tested with 200,000 events: a page in 15–40 ms with filters, ~100 ms when the
 whole table is counted, a search in 5–100 ms, the full export (16 MB) in ~1 s.
+
+## Report (PDF)
+
+`/api/report.pdf` (every container) and `/api/containers/{id}/report.pdf`
+(one) build a PDF with [QuestPDF](https://www.questpdf.com) (Community
+license: free for individuals and companies under $1M yearly revenue):
+
+- host CPU, memory and load average;
+- a table of the containers (status, IP, CPU / memory / PIDs against limits,
+  package count);
+- per container: settings, usage now with bars (CPU, memory, processes) and
+  the memory split, peak memory, OOM kills, network, CPU throttling, the top
+  15 processes, the installed packages (those added on purpose with their
+  version and description, then the base system), and the last 25 events.
+
+CPU is a rate, so the report reads the counters twice, one second apart:
+expect 1–3 s. Packages need the container running and the API running as
+root; otherwise the report says so and still builds. Only QuestPDF's bundled
+font (Lato) is used, so no system fonts are needed. Times are UTC.
 
 ## Live usage (stats)
 

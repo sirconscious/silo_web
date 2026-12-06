@@ -22,6 +22,10 @@ first, paged by the API (Newer / Older / first / last, 25–200 rows). Filter by
 container, type, dates and text; the filters and the page are in the URL.
 **Export CSV** downloads every event matching the filters.
 
+**Export PDF** (on the containers page and on each container's page)
+downloads a report built by the API: settings, status, live usage against the
+limits, top processes, installed packages and recent events.
+
 The **Shell** button opens a terminal in a floating window: drag its title bar
 to move it, drag the bottom-right corner to resize it. The pop-out button moves
 the shell to its own browser window (`/containers/<id>/shell`), which fills the
@@ -65,6 +69,7 @@ components/
 ├── create-container-dialog.tsx
 ├── limits-dialog.tsx          sends only the changed limits
 ├── packages-card.tsx          install / search / remove Alpine packages (apk)
+├── export-pdf-button.tsx      downloads the PDF report (all containers or one)
 ├── status-badge.tsx
 ├── app-sidebar.tsx            shadcn Sidebar (collapses to icons, Ctrl/Cmd+B): pages + containers
 ├── api-status.tsx             sidebar footer: health check every 10 s (online / not root / unreachable)

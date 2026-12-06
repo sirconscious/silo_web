@@ -74,29 +74,31 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(0, "Can't reach the Silo API", `Is it running at ${API_URL}?`)
   }
 
-  if (!res.ok) {
-    let title = res.statusText || `HTTP ${res.status}`
-    let detail: string | undefined
-    let output: string | undefined
-    try {
-      const body = await res.json()
-      title = body.title ?? title
-      detail = body.detail ?? undefined
-      output = body.output ?? undefined
-      // ASP.NET validation problems: { errors: { field: [messages] } }
-      if (!detail && body.errors) {
-        detail = Object.values(body.errors as Record<string, string[]>)
-          .flat()
-          .join(" ")
-      }
-    } catch {
-      // body wasn't JSON
-    }
-    throw new ApiError(res.status, title, detail, output)
-  }
-
+  if (!res.ok) throw await toApiError(res)
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
+}
+
+/** The problem details of a failed response as an ApiError. */
+async function toApiError(res: Response) {
+  let title = res.statusText || `HTTP ${res.status}`
+  let detail: string | undefined
+  let output: string | undefined
+  try {
+    const body = await res.json()
+    title = body.title ?? title
+    detail = body.detail ?? undefined
+    output = body.output ?? undefined
+    // ASP.NET validation problems: { errors: { field: [messages] } }
+    if (!detail && body.errors) {
+      detail = Object.values(body.errors as Record<string, string[]>)
+        .flat()
+        .join(" ")
+    }
+  } catch {
+    // body wasn't JSON
+  }
+  return new ApiError(res.status, title, detail, output)
 }
 
 const json = (body: unknown) => JSON.stringify(body)
@@ -265,4 +267,21 @@ export const eventsApi = {
   types: () => request<string[]>("/api/events/types"),
   /** Download link: every matching event as CSV (streamed by the API). */
   exportUrl: (filters: EventFilters) => `${API_URL}/api/events/export.csv${eventQuery(filters)}`,
+}
+
+// PDF report (GET /api/report.pdf, /api/containers/{id}/report.pdf).
+
+/** Builds the report (every container, or one) and returns it with its file name. */
+export async function downloadReport(id?: string): Promise<{ blob: Blob; filename: string }> {
+  const path = id ? `/api/containers/${encodeURIComponent(id)}/report.pdf` : "/api/report.pdf"
+  let res: Response
+  try {
+    res = await fetch(`${API_URL}${path}`, { cache: "no-store" })
+  } catch {
+    throw new ApiError(0, "Can't reach the Silo API", `Is it running at ${API_URL}?`)
+  }
+  if (!res.ok) throw await toApiError(res)
+  const disposition = res.headers.get("Content-Disposition") ?? ""
+  const filename = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? "silo-report.pdf"
+  return { blob: await res.blob(), filename }
 }
