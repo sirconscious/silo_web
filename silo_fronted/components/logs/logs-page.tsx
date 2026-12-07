@@ -43,6 +43,8 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { usePoll } from "@/hooks/use-poll"
+import { NoGroup } from "@/components/groups/group-notice"
+import { useSession } from "@/components/session-provider"
 import { api, eventsApi, type EventCursor, type EventFilters, type EventPage } from "@/lib/api"
 import { formatDateTime } from "@/lib/format"
 import { cn } from "@/lib/utils"
@@ -57,11 +59,19 @@ const ALL = "all"
  * can be reloaded or shared.
  */
 export function LogsPage() {
+  const { scope } = useSession()
+  if (scope === null) return <NoGroup />
+  return <Logs />
+}
+
+function Logs() {
+  const { groupId, scope } = useSession()
   const params = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
 
   const filters: EventFilters = {
+    groupId,
     containerId: params.get("containerId") ?? undefined,
     type: params.get("type") ?? undefined,
     from: dayStart(params.get("from")),
@@ -93,7 +103,7 @@ export function LogsPage() {
   const loading = result?.key !== key
   const page = result?.page
 
-  const { data: containers } = usePoll(api.list, 10000)
+  const { data: containers } = usePoll(() => api.list(groupId), 10000)
   const { data: types } = usePoll(eventsApi.types, 10000)
 
   /** Changes some URL params; any filter change goes back to the newest page. */
@@ -133,7 +143,7 @@ export function LogsPage() {
             <ScrollTextIcon className="size-6" /> Logs
           </h1>
           <p className="text-sm text-muted-foreground">
-            Events of every container, newest first.
+            Events of {scope === "all" ? "every container of every group" : "the group's containers"}, newest first.
             {page && ` ${page.total.toLocaleString()} matching.`}
           </p>
         </div>

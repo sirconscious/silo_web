@@ -62,9 +62,12 @@ const presets: { name: string; what: string }[] = [
 export function PackagesCard({
   containerId,
   onChanged,
+  readOnly = false,
 }: {
   containerId: string
   onChanged: () => void
+  /** Supervisors see the list but can't install or remove. */
+  readOnly?: boolean
 }) {
   const [installed, setInstalled] = useState<PackageInfo[] | null>(null)
   const [busy, setBusy] = useState<string | null>(null) // what's being installed/removed
@@ -149,7 +152,9 @@ export function PackagesCard({
         </CardTitle>
         <CardDescription>
           The container runs Alpine Linux: BusyBox gives the basic commands (ls, ps, vi, wget…).
-          Install anything else from the Alpine repositories with apk.
+          {readOnly
+            ? " Your role can see the installed packages but not change them."
+            : " Install anything else from the Alpine repositories with apk."}
         </CardDescription>
         {busy && (
           <CardAction>
@@ -160,6 +165,8 @@ export function PackagesCard({
         )}
       </CardHeader>
       <CardContent className="grid gap-5">
+        {!readOnly && (
+        <>
         <div className="grid gap-2">
           <p className="text-sm font-medium">Quick install</p>
           <div className="flex flex-wrap gap-2">
@@ -246,6 +253,8 @@ export function PackagesCard({
         )}
 
         <Separator />
+        </>
+        )}
 
         <div className="grid gap-2">
           <div className="flex items-center justify-between">
@@ -292,7 +301,7 @@ export function PackagesCard({
                       {p.explicit && protectedPackages.has(p.name) && (
                         <Badge variant="outline">base system</Badge>
                       )}
-                      {p.explicit && !protectedPackages.has(p.name) && (
+                      {p.explicit && !protectedPackages.has(p.name) && !readOnly && (
                         <Button
                           variant="ghost"
                           size="xs"
