@@ -48,3 +48,103 @@ BEGIN
 EXCEPTION WHEN insufficient_privilege OR undefined_file THEN
     RAISE NOTICE 'pg_trgm not available: the Logs search will scan the events';
 END $$;
+
+-- ---------------------------------------------------------------------------
+-- Accounts and groups (multitenancy). A group is a tenant: it owns
+-- containers, and only its members see them. Site admins see everything.
+-- ---------------------------------------------------------------------------
+
+-- Small key/value store for things the API generates once (the JWT signing key).
+CREATE TABLE IF NOT EXISTS app_settings (
+    name  VARCHAR(64) PRIMARY KEY,
+    value TEXT        NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id            BIGSERIAL    PRIMARY KEY,
+    -- Stored trimmed and lowercased, so comparisons are plain equality.
+    email         VARCHAR(254) NOT NULL UNIQUE,
+    name          VARCHAR(100) NOT NULL,
+    -- ASP.NET Core's PasswordHasher (PBKDF2, salted), never the password.
+    password_hash TEXT         NOT NULL,
+    -- Site role. 'admin' manages every user, group and container.
+    role          VARCHAR(16)  NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
+    disabled      BOOLEAN      NOT NULL DEFAULT FALSE,
+    -- In every login token. Bumped on password change or disable, which
+    -- makes every token issued before it invalid.
+    token_version INT          NOT NULL DEFAULT 0,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_login_at TIMESTAMPTZ  NULL
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    id              BIGSERIAL    PRIMARY KEY,
+    name            VARCHAR(64)  NOT NULL,
+    description     VARCHAR(500) NOT NULL DEFAULT '',
+    -- pending: waiting for a site admin; nothing can be created or started.
+    -- active: approved. rejected / suspended: by an admin (status_reason says why).
+    status          VARCHAR(16)  NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'active', 'rejected', 'suspended')),
+    status_reason   VARCHAR(500) NOT NULL DEFAULT '',
+    -- Quotas, set by a site admin: how many containers, and the highest
+    -- limits one container may get.
+    max_containers  INT          NOT NULL DEFAULT 5 CHECK (max_containers >= 0),
+    max_memory      VARCHAR(32)  NOT NULL DEFAULT '256M',
+    max_cpu_percent INT          NOT NULL DEFAULT 50 CHECK (max_cpu_percent BETWEEN 1 AND 100),
+    max_pids        INT          NOT NULL DEFAULT 64 CHECK (max_pids >= 1),
+    created_by      BIGINT       NULL REFERENCES users(id) ON DELETE SET NULL,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    reviewed_by     BIGINT       NULL REFERENCES users(id) ON DELETE SET NULL,
+    reviewed_at     TIMESTAMPTZ  NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS groups_name_idx ON groups (lower(name));
+
+-- Who is in which group, with which role (see GroupRoles in the code).
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id  BIGINT      NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id   BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role      VARCHAR(16) NOT NULL,
+    -- Blocked by the owner: no access, and can't be invited again until unblocked.
+    blocked   BOOLEAN     NOT NULL DEFAULT FALSE,
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS group_members_user_idx ON group_members (user_id);
+-- Exactly one owner per group (the database refuses a second one).
+CREATE UNIQUE INDEX IF NOT EXISTS group_members_one_owner_idx
+    ON group_members (group_id) WHERE role = 'owner';
+
+-- Invitations by email. The link carries a random token; only its SHA-256
+-- is stored, so a database leak doesn't give working links.
+CREATE TABLE IF NOT EXISTS group_invites (
+    id           BIGSERIAL    PRIMARY KEY,
+    group_id     BIGINT       NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    email        VARCHAR(254) NOT NULL,
+    role         VARCHAR(16)  NOT NULL,
+    token_hash   CHAR(64)     NOT NULL UNIQUE,
+    invited_by   BIGINT       NULL REFERENCES users(id) ON DELETE SET NULL,
+    status       VARCHAR(16)  NOT NULL DEFAULT 'pending'
+                 CHECK (status IN ('pending', 'accepted', 'declined', 'revoked')),
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    expires_at   TIMESTAMPTZ  NOT NULL,
+    responded_at TIMESTAMPTZ  NULL
+);
+
+-- One pending invite per group and email; "my invites" looks up by email.
+CREATE UNIQUE INDEX IF NOT EXISTS group_invites_pending_idx
+    ON group_invites (group_id, email) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS group_invites_email_idx
+    ON group_invites (email) WHERE status = 'pending';
+
+-- Every container belongs to a group. Containers made before groups existed
+-- are moved to a "Default" group at startup (StartupTasks), and then the
+-- column becomes NOT NULL.
+ALTER TABLE containers ADD COLUMN IF NOT EXISTS group_id BIGINT NULL REFERENCES groups(id);
+CREATE INDEX IF NOT EXISTS containers_group_idx ON containers (group_id);
+
+-- Copied from the container when the event is written, so the Logs page of
+-- a group walks its own index instead of joining every event.
+ALTER TABLE container_events ADD COLUMN IF NOT EXISTS group_id BIGINT NULL;
+CREATE INDEX IF NOT EXISTS container_events_group_idx ON container_events (group_id, id);

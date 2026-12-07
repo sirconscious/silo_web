@@ -10,6 +10,8 @@ import { Meter } from "@/components/monitor/meter"
 import { Sparkline } from "@/components/monitor/charts"
 import { ContainerMonitor } from "@/components/monitor/container-monitor"
 import { ErrorCard } from "@/components/container-list"
+import { NoGroup } from "@/components/groups/group-notice"
+import { useSession } from "@/components/session-provider"
 import { StatusBadge } from "@/components/status-badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -20,7 +22,14 @@ import { cn } from "@/lib/utils"
 
 /** Live usage of the host and every container, refreshed every second. */
 export function MonitorPage() {
-  const { data, error } = usePoll(statsApi.all, 1000)
+  const { scope } = useSession()
+  if (scope === null) return <NoGroup />
+  return <Monitor />
+}
+
+function Monitor() {
+  const { groupId } = useSession()
+  const { data, error } = usePoll(() => statsApi.all(groupId), 1000)
   const { history, hostCpu } = useHistory(data)
   const params = useSearchParams()
   const router = useRouter()
