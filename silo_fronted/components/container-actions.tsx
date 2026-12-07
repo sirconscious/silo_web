@@ -5,6 +5,7 @@ import { PlayIcon, SquareIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { LimitsDialog } from "@/components/limits-dialog"
+import { useSession } from "@/components/session-provider"
 import { ShellButton } from "@/components/shell-window"
 import {
   AlertDialog,
@@ -35,6 +36,7 @@ export function ContainerActions({
   onDeleted?: () => void
   size?: "sm" | "default"
 }) {
+  const { can, groups, isAdmin } = useSession()
   const [busy, setBusy] = useState<Action | null>(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
   const running = container.status === "running"
@@ -62,6 +64,10 @@ export function ContainerActions({
     }
   }
 
+  // Supervisors only read; a group that isn't active can't start anything.
+  if (!can("operate", container.groupId)) return null
+  const group = groups.find((g) => g.id === container.groupId)
+  const active = isAdmin && !group ? true : group?.status === "active"
   return (
     <div className="flex items-center gap-2">
       {running ? (
@@ -69,12 +75,20 @@ export function ContainerActions({
           <SquareIcon /> {busy === "stop" ? "Stopping…" : "Stop"}
         </Button>
       ) : (
-        <Button variant="outline" size={size} disabled={busy !== null} onClick={() => run("start")}>
+        <Button
+          variant="outline"
+          size={size}
+          disabled={busy !== null || !active}
+          title={active ? undefined : "The group isn't active"}
+          onClick={() => run("start")}
+        >
           <PlayIcon /> {busy === "start" ? "Starting…" : "Start"}
         </Button>
       )}
-      {running && <ShellButton container={container} size={size} onClosed={onChanged} />}
-      <LimitsDialog container={container} onChanged={onChanged} size={size} />
+      {running && can("shell", container.groupId) && (
+        <ShellButton container={container} size={size} onClosed={onChanged} />
+      )}
+      {active && <LimitsDialog container={container} onChanged={onChanged} size={size} />}
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
         <AlertDialogTrigger
           render={<Button variant="destructive" size={size} disabled={busy !== null} />}

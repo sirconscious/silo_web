@@ -39,8 +39,10 @@ public static class ReportDocument
                 {
                     c.Item().Text(report.Single
                             ? $"Silo report: {report.Containers[0].Record.Hostname}"
-                            : "Silo report")
+                            : report.Title != null ? $"Silo report: {report.Title}" : "Silo report")
                         .FontSize(18).Bold();
+                    if (report.Containers.Count > 0 && (report.Single || report.Title != null))
+                        c.Item().Text($"Group: {report.Containers[0].Record.GroupName}").FontColor(Muted);
                     c.Item().Text($"Generated {Time(report.Time)} UTC").FontColor(Muted);
                 });
                 row.ConstantItem(140).AlignRight().AlignMiddle()

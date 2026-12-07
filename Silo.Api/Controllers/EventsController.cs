@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Silo.Api.Dao;
 using Silo.Api.Models;
+using Silo.Api.Services.Auth;
 
 namespace Silo.Api.Controllers;
 
@@ -12,15 +13,17 @@ namespace Silo.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/events")]
-public class EventsController(IEventDao events) : ControllerBase
+public class EventsController(IEventDao events, AccessService access) : ControllerBase
 {
     /// <summary>
-    /// One page, newest first. Filters: containerId, type (repeatable), from,
-    /// to (ISO dates), q (text). Where: nothing (newest page), before={id}
-    /// (older page), after={id} (newer page) or last=true (oldest page).
+    /// One page, newest first. groupId: the group (required unless site
+    /// admin). Filters: containerId, type (repeatable), from, to (ISO dates),
+    /// q (text). Where: nothing (newest page), before={id} (older page),
+    /// after={id} (newer page) or last=true (oldest page).
     /// </summary>
     [HttpGet]
-    public Task<EventPage> Search([FromQuery] EventQueryParams p) => events.SearchAsync(p.ToQuery());
+    public async Task<EventPage> Search([FromQuery] EventQueryParams p) =>
+        await events.SearchAsync(p.ToQuery(await access.ScopeAsync(p.GroupId)));
 
     /// <summary>The event types that exist (for the type filter).</summary>
     [HttpGet("types")]
@@ -33,6 +36,7 @@ public class EventsController(IEventDao events) : ControllerBase
     [HttpGet("export.csv")]
     public async Task Export([FromQuery] EventQueryParams p, CancellationToken token)
     {
+        EventQuery query = p.ToQuery(await access.ScopeAsync(p.GroupId));
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
         Response.ContentType = "text/csv; charset=utf-8";
         Response.Headers.ContentDisposition = $"attachment; filename=\"silo-logs-{stamp}.csv\"";
@@ -40,7 +44,7 @@ public class EventsController(IEventDao events) : ControllerBase
         await using var writer = new StreamWriter(Response.Body, new UTF8Encoding(false), 64 * 1024);
         await writer.WriteAsync("id,time,container_id,hostname,type,message\r\n");
         int rows = 0;
-        await foreach (EventRow e in events.StreamAsync(p.ToQuery(), token))
+        await foreach (EventRow e in events.StreamAsync(query, token))
         {
             await writer.WriteAsync(string.Join(',',
                 e.Id.ToString(CultureInfo.InvariantCulture),
@@ -71,6 +75,7 @@ public class EventsController(IEventDao events) : ControllerBase
 /// <summary>The query string of GET /api/events and /api/events/export.csv.</summary>
 public class EventQueryParams
 {
+    public long? GroupId { get; set; }
     public string? ContainerId { get; set; }
     /// <summary>Repeat for several types: ?type=started&amp;type=stopped.</summary>
     public string[]? Type { get; set; }
@@ -82,8 +87,10 @@ public class EventQueryParams
     public bool Last { get; set; }
     public int Limit { get; set; } = 50;
 
-    public EventQuery ToQuery() => new()
+    /// <summary>groupId: the checked scope (never the raw query value).</summary>
+    public EventQuery ToQuery(long? groupId) => new()
     {
+        GroupId = groupId,
         ContainerId = ContainerId,
         Types = (Type ?? []).Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t.Trim()).Distinct().ToList(),
         From = From,

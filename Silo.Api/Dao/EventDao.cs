@@ -39,8 +39,12 @@ public class EventDao(NpgsqlDataSource dataSource) : IEventDao
 
     public async Task InsertAsync(string containerId, string type, string message)
     {
-        await using NpgsqlCommand cmd = dataSource.CreateCommand(
-            "INSERT INTO container_events (container_id, type, message) VALUES ($1, $2, $3)");
+        // The group is copied from the container (Logs pages of a group use it).
+        // No row if the container is gone (e.g. deleted while a shell was open).
+        await using NpgsqlCommand cmd = dataSource.CreateCommand("""
+            INSERT INTO container_events (container_id, group_id, type, message)
+            SELECT id, group_id, $2, $3 FROM containers WHERE id = $1
+            """);
         cmd.Parameters.Add(new NpgsqlParameter { Value = containerId });
         cmd.Parameters.Add(new NpgsqlParameter { Value = type });
         cmd.Parameters.Add(new NpgsqlParameter { Value = message });
@@ -51,7 +55,7 @@ public class EventDao(NpgsqlDataSource dataSource) : IEventDao
     {
         int limit = Math.Clamp(q.Limit, 1, 200);
         await using NpgsqlConnection conn = await dataSource.OpenConnectionAsync();
-        string[]? hostIds = await FindHostsAsync(conn, q.Search, CancellationToken.None);
+        string[]? hostIds = await FindHostsAsync(conn, q, CancellationToken.None);
 
         // The page. Newer pages and the last page are read oldest-first (so
         // the index gives the rows next to the cursor), then turned around.
@@ -109,7 +113,7 @@ public class EventDao(NpgsqlDataSource dataSource) : IEventDao
         EventQuery q, [EnumeratorCancellation] CancellationToken token)
     {
         await using NpgsqlConnection conn = await dataSource.OpenConnectionAsync(token);
-        var filters = new Filters(q, await FindHostsAsync(conn, q.Search, token));
+        var filters = new Filters(q, await FindHostsAsync(conn, q, token));
         await using NpgsqlCommand cmd = filters.Command(conn, $"""
             SELECT e.id, e.container_id, COALESCE(c.hostname, ''), e.type, e.message, e.created_at
             FROM container_events e
@@ -137,11 +141,14 @@ public class EventDao(NpgsqlDataSource dataSource) : IEventDao
     }
 
     /// <summary>Ids of the containers whose hostname contains the search text.</summary>
-    private static async Task<string[]?> FindHostsAsync(NpgsqlConnection conn, string? search, CancellationToken token)
+    private static async Task<string[]?> FindHostsAsync(NpgsqlConnection conn, EventQuery q, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(search)) return null;
-        await using var cmd = new NpgsqlCommand("SELECT id FROM containers WHERE hostname ILIKE $1", conn);
-        cmd.Parameters.Add(new NpgsqlParameter { Value = Filters.Like(search) });
+        if (string.IsNullOrWhiteSpace(q.Search)) return null;
+        await using var cmd = new NpgsqlCommand(q.GroupId == null
+            ? "SELECT id FROM containers WHERE hostname ILIKE $1"
+            : "SELECT id FROM containers WHERE hostname ILIKE $1 AND group_id = $2", conn);
+        cmd.Parameters.Add(new NpgsqlParameter { Value = Filters.Like(q.Search) });
+        if (q.GroupId != null) cmd.Parameters.Add(new NpgsqlParameter { Value = q.GroupId.Value });
         await using NpgsqlDataReader reader = await cmd.ExecuteReaderAsync(token);
         var ids = new List<string>();
         while (await reader.ReadAsync(token)) ids.Add(reader.GetString(0));
@@ -171,6 +178,9 @@ public class EventDao(NpgsqlDataSource dataSource) : IEventDao
         public Filters(EventQuery q, string[]? hostIds)
         {
             var parts = new List<string> { "TRUE" };
+            // The tenant: a member only ever sees their group's events.
+            if (q.GroupId != null)
+                parts.Add($"e.group_id = {Add(q.GroupId.Value)}");
             if (!string.IsNullOrWhiteSpace(q.ContainerId))
                 parts.Add($"e.container_id = {Add(q.ContainerId.Trim())}");
             if (q.Types.Count > 0)

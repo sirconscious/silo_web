@@ -1,4 +1,4 @@
-<Project Sdk="Microsoft.NET.Sdk.Web">
+﻿<Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -7,10 +7,14 @@
     <!-- Silo only works on Linux (namespaces, cgroups v2). Publish
          self-contained (see README) so root, whose PATH has no dotnet, can run it. -->
     <RuntimeIdentifiers>linux-x64</RuntimeIdentifiers>
+    <UserSecretsId>e3213ffe-03db-4820-b2cb-6d7bf438d471</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.*" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.*" />
+    <!-- Pulled in by JwtBearer; pinned to a patched version (GHSA-jhxf-6qff-p2jg in 10.0.2). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.*" />
     <PackageReference Include="Npgsql" Version="10.0.*" />
     <PackageReference Include="QuestPDF" Version="2026.9.2" />
   </ItemGroup>

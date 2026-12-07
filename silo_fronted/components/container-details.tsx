@@ -8,6 +8,7 @@ import { ContainerActions } from "@/components/container-actions"
 import { ExportPdfButton } from "@/components/export-pdf-button"
 import { PackagesCard } from "@/components/packages-card"
 import { ErrorCard } from "@/components/container-list"
+import { useSession } from "@/components/session-provider"
 import { StatusBadge } from "@/components/status-badge"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -26,6 +27,7 @@ import { formatDateTime, formatRelative } from "@/lib/format"
 
 export function ContainerDetails() {
   const { id } = useParams<{ id: string }>()
+  const { can } = useSession()
   const router = useRouter()
   const container = usePoll(() => api.get(id))
   const events = usePoll(() => api.events(id, 100))
@@ -64,6 +66,7 @@ export function ContainerDetails() {
           key={`${id}-${container.data.startedAt}`}
           containerId={id}
           onChanged={events.reload}
+          readOnly={!can("operate", container.data.groupId)}
         />
       )}
 
@@ -163,7 +166,11 @@ function Overview({
             {c.hostname} <StatusBadge status={c.status} />
           </CardTitle>
           <CardDescription>
-            Alpine container · updated {formatRelative(c.updatedAt)}
+            Alpine container in{" "}
+            <Link href={`/groups/${c.groupId}`} className="underline-offset-4 hover:underline">
+              {c.groupName}
+            </Link>{" "}
+            · updated {formatRelative(c.updatedAt)}
           </CardDescription>
         </div>
         <div className="flex flex-wrap items-center gap-2">

@@ -12,23 +12,28 @@ public class ReportService(
     private const int EventsPerContainer = 25;
     private const int TopProcesses = 15;
 
-    /// <summary>The report of every container (id null) or of one.</summary>
-    public async Task<byte[]> BuildAsync(string? id, CancellationToken token)
+    /// <summary>
+    /// The report of one container (id), or of every container of a group
+    /// (groupId), or of every container (both null: site admins).
+    /// </summary>
+    public async Task<byte[]> BuildAsync(long? groupId, string? id, CancellationToken token, string? title = null)
     {
         List<ContainerRecord> records = id == null
-            ? await containers.ListAsync()
+            ? await containers.ListAsync(groupId)
             : [await containers.GetAsync(id)]; // 404 if unknown
+        long? scope = id == null ? groupId : records[0].GroupId;
 
         // CPU is a rate: read the counters twice, one second apart.
-        await SampleAsync(records);
+        await SampleAsync(records, scope);
         await Task.Delay(TimeSpan.FromSeconds(1), token);
-        StatsSnapshot snapshot = await stats.GetAllAsync();
+        StatsSnapshot snapshot = await stats.GetAllAsync(scope);
 
         var report = new Report
         {
             Time = snapshot.Time,
             Host = snapshot.Host,
             Single = id != null,
+            Title = title,
             Root = Environment.IsPrivilegedProcess,
         };
         foreach (ContainerRecord r in records)
@@ -66,9 +71,9 @@ public class ReportService(
         return ReportDocument.Render(report);
     }
 
-    private async Task SampleAsync(List<ContainerRecord> records)
+    private async Task SampleAsync(List<ContainerRecord> records, long? groupId)
     {
-        await stats.GetAllAsync();
+        await stats.GetAllAsync(groupId);
         foreach (ContainerRecord r in records.Where(r => r.Status == ContainerStatus.Running))
         {
             await stats.GetOneAsync(r.Id); // process CPU needs a first sample too
@@ -82,6 +87,8 @@ public class Report
     public HostStats Host { get; set; } = new();
     /// <summary>A report of one container (no summary table).</summary>
     public bool Single { get; set; }
+    /// <summary>What the report covers, e.g. the group's name (null: every container).</summary>
+    public string? Title { get; set; }
     public bool Root { get; set; }
     public List<ContainerReport> Containers { get; set; } = [];
 }

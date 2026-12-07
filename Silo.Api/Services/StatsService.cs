@@ -27,9 +27,10 @@ public class StatsService(ContainerService containers)
 
     private record Sample(double Time, long Value, double Rate);
 
-    public async Task<StatsSnapshot> GetAllAsync()
+    /// <summary>The host and the containers of one group (groupId null: every container).</summary>
+    public async Task<StatsSnapshot> GetAllAsync(long? groupId = null)
     {
-        List<ContainerRecord> records = await containers.ListAsync(); // also syncs statuses
+        List<ContainerRecord> records = await containers.ListAsync(groupId); // also syncs statuses
         Prune();
         return new StatsSnapshot
         {

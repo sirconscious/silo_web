@@ -16,11 +16,12 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { api, type CreateContainerRequest } from "@/lib/api"
+import { SimpleSelect } from "@/components/simple-select"
+import { api, type CreateContainerRequest, type Group } from "@/lib/api"
 import { toastError } from "@/lib/toast"
 
-/** Empty fields are left out, so the engine's defaults apply. */
-function readForm(form: HTMLFormElement): CreateContainerRequest {
+/** Empty fields are left out, so the engine's defaults (lowered to the group's quota) apply. */
+function readForm(form: HTMLFormElement, groupId: number): CreateContainerRequest {
   const f = new FormData(form)
   const text = (name: string) => {
     const v = String(f.get(name) ?? "").trim()
@@ -31,6 +32,7 @@ function readForm(form: HTMLFormElement): CreateContainerRequest {
     return v === undefined ? undefined : Number(v)
   }
   return {
+    groupId,
     hostname: text("hostname"),
     memory: text("memory"),
     cpuPercent: num("cpuPercent"),
@@ -39,15 +41,32 @@ function readForm(form: HTMLFormElement): CreateContainerRequest {
   }
 }
 
-export function CreateContainerDialog({ onCreated }: { onCreated: () => void }) {
+/**
+ * New container in `group`, or, with `choices` (a site admin looking at every
+ * group), in the group picked in the form.
+ */
+export function CreateContainerDialog({
+  onCreated,
+  group,
+  choices = [],
+  disabled,
+}: {
+  onCreated: () => void
+  group?: Group | null
+  choices?: Group[]
+  disabled?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [picked, setPicked] = useState<string>("")
+  const target = group ?? choices.find((g) => String(g.id) === picked) ?? null
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
+    if (!target) return
     setBusy(true)
     try {
-      const c = await api.create(readForm(e.currentTarget))
+      const c = await api.create(readForm(e.currentTarget, target.id))
       toast.success(`Created ${c.hostname}`, { description: `${c.id} · ${c.ip}` })
       setOpen(false)
       onCreated()
@@ -60,7 +79,7 @@ export function CreateContainerDialog({ onCreated }: { onCreated: () => void }) 
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger render={<Button />}>
+      <DialogTrigger render={<Button disabled={disabled} />}>
         <PlusIcon /> New container
       </DialogTrigger>
       <DialogContent>
@@ -68,10 +87,28 @@ export function CreateContainerDialog({ onCreated }: { onCreated: () => void }) 
           <DialogHeader>
             <DialogTitle>New container</DialogTitle>
             <DialogDescription>
-              Every field is optional. Empty fields use the engine defaults. The container is
-              created stopped; start it from the list.
+              Every field is optional. Empty fields use the engine defaults, lowered to the
+              group&apos;s quota. The container is created stopped; start it from the list.
             </DialogDescription>
           </DialogHeader>
+          {!group && (
+            <div className="grid gap-1.5">
+              <Label>Group</Label>
+              <SimpleSelect
+                className="w-full"
+                value={picked}
+                onChange={setPicked}
+                options={choices.map((g) => ({ value: String(g.id), label: g.name }))}
+              />
+            </div>
+          )}
+          {target && (
+            <p className="text-xs text-muted-foreground">
+              Quota of {target.name}: {target.containerCount}/{target.maxContainers} containers, at
+              most {target.maxMemory} memory, {target.maxCpuPercent}% CPU and {target.maxPids}{" "}
+              processes per container.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <Field name="hostname" label="Hostname" placeholder="silo" className="col-span-2" />
             <Field name="memory" label="Memory" placeholder="100M" />
@@ -87,7 +124,7 @@ export function CreateContainerDialog({ onCreated }: { onCreated: () => void }) 
             <Field name="ip" label="IP" placeholder="auto (10.0.0.x)" />
           </div>
           <DialogFooter>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || !target}>
               {busy ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>

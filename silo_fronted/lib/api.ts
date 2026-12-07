@@ -1,5 +1,6 @@
 // Client for the Silo API (Silo.Api). Every call runs in the browser; the API
-// allows CORS from http://localhost:3000.
+// allows CORS from http://localhost:3000, with credentials: the login is an
+// httpOnly cookie (silo_auth) that the browser sends by itself.
 
 export const API_URL = (process.env.NEXT_PUBLIC_SILO_API_URL ?? "http://localhost:5014").replace(
   /\/$/,
@@ -20,6 +21,8 @@ export interface Container {
   updatedAt: string
   startedAt: string | null
   stoppedAt: string | null
+  groupId: number
+  groupName: string
 }
 
 export interface ContainerEvent {
@@ -36,6 +39,7 @@ export interface Health {
 }
 
 export interface CreateContainerRequest {
+  groupId: number
   hostname?: string
   memory?: string
   cpuPercent?: number
@@ -62,6 +66,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Fired when the API answers 401: the session provider sends the user to the login page. */
+export const UNAUTHORIZED_EVENT = "silo:unauthorized"
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
@@ -69,11 +76,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...init,
       headers: init?.body ? { "Content-Type": "application/json" } : undefined,
       cache: "no-store",
+      credentials: "include",
     })
   } catch {
     throw new ApiError(0, "Can't reach the Silo API", `Is it running at ${API_URL}?`)
   }
 
+  if (res.status === 401 && !path.startsWith("/api/auth/login") && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT))
+  }
   if (!res.ok) throw await toApiError(res)
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
@@ -103,9 +114,13 @@ async function toApiError(res: Response) {
 
 const json = (body: unknown) => JSON.stringify(body)
 
+/** `?groupId=` for a group, nothing for every group (site admins). */
+const scope = (groupId?: number, first = true) =>
+  groupId === undefined ? "" : `${first ? "?" : "&"}groupId=${groupId}`
+
 export const api = {
   health: () => request<Health>("/api/health"),
-  list: () => request<Container[]>("/api/containers"),
+  list: (groupId?: number) => request<Container[]>(`/api/containers${scope(groupId)}`),
   get: (id: string) => request<Container>(`/api/containers/${encodeURIComponent(id)}`),
   create: (body: CreateContainerRequest) =>
     request<Container>("/api/containers", { method: "POST", body: json(body) }),
@@ -187,7 +202,7 @@ export interface ContainerStatsDetail {
 }
 
 export const statsApi = {
-  all: () => request<StatsSnapshot>("/api/stats"),
+  all: (groupId?: number) => request<StatsSnapshot>(`/api/stats${scope(groupId)}`),
   one: (id: string) =>
     request<ContainerStatsDetail>(`/api/containers/${encodeURIComponent(id)}/stats`),
 }
@@ -240,6 +255,8 @@ export interface EventPage {
 }
 
 export interface EventFilters {
+  /** The group (required unless site admin). */
+  groupId?: number
   containerId?: string
   type?: string
   /** ISO timestamps; `to` is exclusive. */
@@ -271,12 +288,17 @@ export const eventsApi = {
 
 // PDF report (GET /api/report.pdf, /api/containers/{id}/report.pdf).
 
-/** Builds the report (every container, or one) and returns it with its file name. */
-export async function downloadReport(id?: string): Promise<{ blob: Blob; filename: string }> {
-  const path = id ? `/api/containers/${encodeURIComponent(id)}/report.pdf` : "/api/report.pdf"
+/** Builds the report (one container, a group's, or every container) and returns it with its file name. */
+export async function downloadReport(
+  id?: string,
+  groupId?: number,
+): Promise<{ blob: Blob; filename: string }> {
+  const path = id
+    ? `/api/containers/${encodeURIComponent(id)}/report.pdf`
+    : `/api/report.pdf${scope(groupId)}`
   let res: Response
   try {
-    res = await fetch(`${API_URL}${path}`, { cache: "no-store" })
+    res = await fetch(`${API_URL}${path}`, { cache: "no-store", credentials: "include" })
   } catch {
     throw new ApiError(0, "Can't reach the Silo API", `Is it running at ${API_URL}?`)
   }
@@ -284,4 +306,177 @@ export async function downloadReport(id?: string): Promise<{ blob: Blob; filenam
   const disposition = res.headers.get("Content-Disposition") ?? ""
   const filename = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? "silo-report.pdf"
   return { blob: await res.blob(), filename }
+}
+
+// Accounts, groups (tenants), invites, administration.
+
+export type SiteRole = "user" | "admin"
+
+export interface User {
+  id: number
+  email: string
+  name: string
+  role: SiteRole
+  disabled: boolean
+  createdAt: string
+  lastLoginAt: string | null
+}
+
+export type GroupStatus = "pending" | "active" | "rejected" | "suspended"
+/** Roles inside a group. "admin" = a site admin who isn't a member. */
+export type GroupRole = "owner" | "coowner" | "supervisor" | "admin"
+export type Permission = "view" | "operate" | "shell" | "manageMembers" | "manageGroup"
+
+export interface Group {
+  id: number
+  name: string
+  description: string
+  status: GroupStatus
+  statusReason: string
+  maxContainers: number
+  maxMemory: string
+  maxCpuPercent: number
+  maxPids: number
+  createdAt: string
+  reviewedAt: string | null
+  myRole: GroupRole | ""
+  permissions: Permission[]
+  containerCount: number
+  memberCount: number
+  ownerName: string | null
+  ownerEmail: string | null
+}
+
+export interface GroupMember {
+  groupId: number
+  userId: number
+  name: string
+  email: string
+  role: Exclude<GroupRole, "admin">
+  blocked: boolean
+  joinedAt: string
+}
+
+export type InviteStatus = "pending" | "accepted" | "declined" | "revoked" | "expired"
+
+export interface Invite {
+  id: number
+  groupId: number
+  groupName: string
+  email: string
+  role: "coowner" | "supervisor"
+  invitedBy: number | null
+  invitedByName: string | null
+  status: InviteStatus
+  createdAt: string
+  expiresAt: string
+  respondedAt: string | null
+}
+
+export interface InviteResult {
+  invite: Invite
+  emailSent: boolean
+  emailError: string | null
+}
+
+export interface Membership {
+  groupId: number
+  groupName: string
+  role: GroupMember["role"]
+  blocked: boolean
+}
+
+export interface AdminUser {
+  user: User
+  groups: Membership[]
+}
+
+export interface Quota {
+  maxContainers?: number
+  maxMemory?: string
+  maxCpuPercent?: number
+  maxPids?: number
+}
+
+const g = (id: number) => `/api/groups/${id}`
+
+export const authApi = {
+  me: () => request<User>("/api/auth/me"),
+  login: (email: string, password: string) =>
+    request<User>("/api/auth/login", { method: "POST", body: json({ email, password }) }),
+  signup: (email: string, name: string, password: string) =>
+    request<User>("/api/auth/signup", { method: "POST", body: json({ email, name, password }) }),
+  logout: () => request<void>("/api/auth/logout", { method: "POST" }),
+  updateProfile: (name: string) =>
+    request<User>("/api/auth/me", { method: "PATCH", body: json({ name }) }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<User>("/api/auth/password", {
+      method: "POST",
+      body: json({ currentPassword, newPassword }),
+    }),
+}
+
+export const groupsApi = {
+  /** My groups; all=true: every group (site admins). */
+  list: (all = false) => request<Group[]>(`/api/groups${all ? "?all=true" : ""}`),
+  get: (id: number) => request<Group>(g(id)),
+  create: (name: string, description: string) =>
+    request<Group>("/api/groups", { method: "POST", body: json({ name, description }) }),
+  update: (id: number, body: { name?: string; description?: string }) =>
+    request<Group>(g(id), { method: "PATCH", body: json(body) }),
+  remove: (id: number) => request<void>(g(id), { method: "DELETE" }),
+  leave: (id: number) => request<void>(`${g(id)}/leave`, { method: "POST" }),
+  members: (id: number) => request<GroupMember[]>(`${g(id)}/members`),
+  setRole: (id: number, userId: number, role: string) =>
+    request<GroupMember[]>(`${g(id)}/members/${userId}`, { method: "PATCH", body: json({ role }) }),
+  kick: (id: number, userId: number) =>
+    request<void>(`${g(id)}/members/${userId}`, { method: "DELETE" }),
+  block: (id: number, userId: number) =>
+    request<GroupMember[]>(`${g(id)}/members/${userId}/block`, { method: "POST" }),
+  unblock: (id: number, userId: number) =>
+    request<void>(`${g(id)}/members/${userId}/unblock`, { method: "POST" }),
+  invites: (id: number) => request<Invite[]>(`${g(id)}/invites`),
+  invite: (id: number, email: string, role: string) =>
+    request<InviteResult>(`${g(id)}/invites`, { method: "POST", body: json({ email, role }) }),
+  revokeInvite: (id: number, inviteId: number) =>
+    request<void>(`${g(id)}/invites/${inviteId}`, { method: "DELETE" }),
+}
+
+export const invitesApi = {
+  mine: () => request<Invite[]>("/api/invites"),
+  accept: (id: number) => request<Invite>(`/api/invites/${id}/accept`, { method: "POST" }),
+  decline: (id: number) => request<Invite>(`/api/invites/${id}/decline`, { method: "POST" }),
+  byToken: (token: string) => request<Invite>(`/api/invites/token/${encodeURIComponent(token)}`),
+  acceptToken: (token: string) =>
+    request<Invite>(`/api/invites/token/${encodeURIComponent(token)}/accept`, { method: "POST" }),
+  declineToken: (token: string) =>
+    request<Invite>(`/api/invites/token/${encodeURIComponent(token)}/decline`, { method: "POST" }),
+}
+
+export const adminApi = {
+  users: () => request<AdminUser[]>("/api/admin/users"),
+  updateUser: (id: number, body: { role?: SiteRole; disabled?: boolean; name?: string }) =>
+    request<AdminUser>(`/api/admin/users/${id}`, { method: "PATCH", body: json(body) }),
+  deleteUser: (id: number) => request<void>(`/api/admin/users/${id}`, { method: "DELETE" }),
+  groups: (status?: GroupStatus) =>
+    request<Group[]>(`/api/admin/groups${status ? `?status=${status}` : ""}`),
+  setStatus: (id: number, status: "active" | "rejected" | "suspended", reason?: string) =>
+    request<Group>(`/api/admin/groups/${id}/status`, {
+      method: "POST",
+      body: json({ status, reason }),
+    }),
+  setQuota: (id: number, quota: Quota) =>
+    request<Group>(`/api/admin/groups/${id}/quota`, { method: "PATCH", body: json(quota) }),
+  addMember: (id: number, email: string, role: string) =>
+    request<GroupMember[]>(`/api/admin/groups/${id}/members`, {
+      method: "POST",
+      body: json({ email, role }),
+    }),
+}
+
+export const roleLabel: Record<string, string> = {
+  owner: "Owner",
+  coowner: "Co-owner",
+  supervisor: "Supervisor",
+  admin: "Site admin",
 }

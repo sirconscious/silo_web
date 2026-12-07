@@ -5,7 +5,9 @@ namespace Silo.Api.Dao;
 /// <summary>Data access for the containers table.</summary>
 public interface IContainerDao
 {
-    Task<List<ContainerRecord>> GetAllAsync();
+    /// <summary>Every container (groupId null) or the containers of one group.</summary>
+    Task<List<ContainerRecord>> GetAllAsync(long? groupId);
+    Task<int> CountByGroupAsync(long groupId);
     Task<ContainerRecord?> GetByIdAsync(string id);
     /// <summary>The IPs of every saved container (reserved, even if never started).</summary>
     Task<HashSet<string>> GetUsedIpsAsync();

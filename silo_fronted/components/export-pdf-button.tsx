@@ -9,14 +9,17 @@ import { downloadReport } from "@/lib/api"
 import { toastError } from "@/lib/toast"
 
 /**
- * Downloads the PDF report: every container, or only `containerId`. The API
+ * Downloads the PDF report: one container (`containerId`), the containers of
+ * a group (`groupId`), or every container (neither, site admins). The API
  * samples usage for a second and lists packages, so it takes a moment.
  */
 export function ExportPdfButton({
   containerId,
+  groupId,
   variant = "outline",
 }: {
   containerId?: string
+  groupId?: number
   variant?: "outline" | "default" | "ghost"
 }) {
   const [busy, setBusy] = useState(false)
@@ -24,7 +27,7 @@ export function ExportPdfButton({
   async function exportPdf() {
     setBusy(true)
     try {
-      const { blob, filename } = await downloadReport(containerId)
+      const { blob, filename } = await downloadReport(containerId, groupId)
       const url = URL.createObjectURL(blob)
       const a = document.createElement("a")
       a.href = url

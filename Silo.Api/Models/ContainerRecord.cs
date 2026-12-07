@@ -22,4 +22,7 @@ public class ContainerRecord
     public DateTime UpdatedAt { get; set; }
     public DateTime? StartedAt { get; set; }
     public DateTime? StoppedAt { get; set; }
+    /// <summary>The group (tenant) that owns the container.</summary>
+    public long GroupId { get; set; }
+    public string GroupName { get; set; } = "";
 }

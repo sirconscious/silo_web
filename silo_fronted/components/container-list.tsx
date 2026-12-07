@@ -6,6 +6,8 @@ import { BoxIcon, RefreshCwIcon } from "lucide-react"
 import { ContainerActions } from "@/components/container-actions"
 import { CreateContainerDialog } from "@/components/create-container-dialog"
 import { ExportPdfButton } from "@/components/export-pdf-button"
+import { GroupStatusNotice, NoGroup } from "@/components/groups/group-notice"
+import { useSession } from "@/components/session-provider"
 import { StatusBadge } from "@/components/status-badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -23,7 +25,19 @@ import { api, ApiError } from "@/lib/api"
 import { formatRelative } from "@/lib/format"
 
 export function ContainerList() {
-  const { data, error, loading, reload } = usePoll(api.list)
+  const session = useSession()
+  if (session.scope === null) return <NoGroup />
+  return <Containers />
+}
+
+function Containers() {
+  const { scope, group, groupId, groups, can, reload: reloadSession } = useSession()
+  const all = scope === "all"
+  const { data, error, loading, reload: reloadList } = usePoll(() => api.list(groupId))
+  const reload = () => {
+    reloadList()
+    reloadSession() // container counts of the groups
+  }
   const counts = {
     running: data?.filter((c) => c.status === "running").length ?? 0,
     total: data?.length ?? 0,
@@ -33,7 +47,9 @@ export function ContainerList() {
     <div className="grid gap-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-heading text-2xl font-semibold tracking-tight">Containers</h1>
+          <h1 className="font-heading text-2xl font-semibold tracking-tight">
+            Containers{all ? " of every group" : group ? ` · ${group.name}` : ""}
+          </h1>
           <p className="text-sm text-muted-foreground">
             {data ? `${counts.running} running of ${counts.total}` : " "}
           </p>
@@ -42,10 +58,19 @@ export function ContainerList() {
           <Button variant="ghost" size="icon" onClick={reload} aria-label="Refresh">
             <RefreshCwIcon />
           </Button>
-          <ExportPdfButton />
-          <CreateContainerDialog onCreated={reload} />
+          <ExportPdfButton groupId={groupId} />
+          {can("operate") && (
+            <CreateContainerDialog
+              onCreated={reload}
+              group={group}
+              choices={all ? groups.filter((g) => g.status === "active") : []}
+              disabled={!all && group?.status !== "active"}
+            />
+          )}
         </div>
       </div>
+
+      <GroupStatusNotice group={group} />
 
       {error && !data ? (
         <ErrorCard error={error} />
@@ -56,6 +81,7 @@ export function ContainerList() {
               <TableHeader>
                 <TableRow>
                   <TableHead className="pl-4">Name</TableHead>
+                  {all && <TableHead>Group</TableHead>}
                   <TableHead>Status</TableHead>
                   <TableHead>IP</TableHead>
                   <TableHead>Memory</TableHead>
@@ -69,16 +95,16 @@ export function ContainerList() {
                 {loading &&
                   Array.from({ length: 3 }).map((_, i) => (
                     <TableRow key={i}>
-                      <TableCell colSpan={8} className="px-4">
+                      <TableCell colSpan={9} className="px-4">
                         <Skeleton className="h-6 w-full" />
                       </TableCell>
                     </TableRow>
                   ))}
                 {data?.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-muted-foreground">
+                    <TableCell colSpan={9} className="py-12 text-center text-muted-foreground">
                       <BoxIcon className="mx-auto mb-2 size-6" />
-                      No containers yet. Create one to get started.
+                      {can("operate") ? "No containers yet. Create one to get started." : "No containers yet."}
                     </TableCell>
                   </TableRow>
                 )}
@@ -90,6 +116,13 @@ export function ContainerList() {
                       </Link>
                       <div className="font-mono text-xs text-muted-foreground">{c.id}</div>
                     </TableCell>
+                    {all && (
+                      <TableCell>
+                        <Link href={`/groups/${c.groupId}`} className="text-sm hover:underline">
+                          {c.groupName}
+                        </Link>
+                      </TableCell>
+                    )}
                     <TableCell>
                       <StatusBadge status={c.status} />
                     </TableCell>

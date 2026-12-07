@@ -8,6 +8,8 @@ namespace Silo.Api.Models;
 /// </summary>
 public class EventQuery
 {
+    /// <summary>Only this group's events (null: every group, site admins only).</summary>
+    public long? GroupId { get; set; }
     public string? ContainerId { get; set; }
     public List<string> Types { get; set; } = [];
     public DateTime? From { get; set; }

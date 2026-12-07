@@ -14,6 +14,8 @@
 //     container) and returns its output instead of only checking it.
 //   - OpenShell() runs shell.sh on a pseudo-terminal (Pty.cs) for the web
 //     shell, instead of the API's own terminal (ShellSession.cs).
+//   - Isolate() / Unisolate() run net-isolate.sh: containers of different
+//     groups can't reach each other on the shared bridge.
 //
 // Core rule: C# organizes, bash acts. This class stores the settings, checks
 // they are valid, and calls the helper scripts in the right order. The
@@ -300,6 +302,18 @@ public class Container
         Task.WaitAll(stdout, stderr);
         return (process.ExitCode, (stdout.Result + stderr.Result).Trim());
     }
+
+    /// <summary>
+    /// API: network isolation between groups (tenants). Every container is
+    /// plugged into the same bridge; net-isolate.sh tags this container's
+    /// bridge port with its group, and the bridge only forwards frames
+    /// between ports of the same group. Needs the container's network (after
+    /// Start or Resume). Safe to run again.
+    /// </summary>
+    public void Isolate(long group) => RunScript("net-isolate.sh", "add", Id, group.ToString());
+
+    /// <summary>API: removes the container's port from the isolation rules (after Delete).</summary>
+    public static void Unisolate(string id) => RunScript("net-isolate.sh", "remove", id);
 
     /// <summary>Kills everything in the container. Fine if already stopped.</summary>
     public void Stop() => RunScript("stop.sh", Id);

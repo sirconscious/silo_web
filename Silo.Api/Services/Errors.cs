@@ -16,3 +16,15 @@ public class PackageException(string message, string output) : Exception(message
 {
     public string Output { get; } = output;
 }
+
+/// <summary>Not logged in, or the login is no longer valid. Returned as 401.</summary>
+public class UnauthorizedException(string message) : Exception(message);
+
+/// <summary>Logged in, but the role doesn't allow it. Returned as 403.</summary>
+public class ForbiddenException(string message) : Exception(message);
+
+/// <summary>Something already exists or conflicts (email taken, owner can't leave...). Returned as 409.</summary>
+public class ConflictException(string message) : Exception(message);
+
+/// <summary>The group's quota doesn't allow it. Returned as 403 (forbidden by the quota).</summary>
+public class QuotaException(string message) : Exception(message);

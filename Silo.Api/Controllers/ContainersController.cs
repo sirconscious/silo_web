@@ -4,78 +4,127 @@ using Microsoft.AspNetCore.Mvc;
 using Silo;
 using Silo.Api.Models;
 using Silo.Api.Services;
+using Silo.Api.Services.Auth;
 
 namespace Silo.Api.Controllers;
 
 /// <summary>
-/// The containers API. Errors (see Program.cs) come back as problem details:
-/// 400 bad value, 404 unknown id, 409 wrong state, 503 not root, 500 a script failed.
+/// The containers API. Every action first asks AccessService whether the
+/// logged-in user may do it in the container's group: a container of another
+/// group is 404, a role without the right is 403, and a group that isn't
+/// approved can't create or start anything (403).
+///
+/// Errors (see Program.cs) come back as problem details: 400 bad value,
+/// 401 not logged in, 403 not allowed, 404 unknown id, 409 wrong state,
+/// 503 not root, 500 a script failed.
 /// </summary>
 [ApiController]
 [Route("api/containers")]
 public class ContainersController(
-    ContainerService service, StatsService stats, PackageService packages, ReportService reports, IConfiguration config) : ControllerBase
+    ContainerService service, StatsService stats, PackageService packages, ReportService reports,
+    AccessService access, IConfiguration config) : ControllerBase
 {
+    /// <summary>The containers of a group (groupId), or of every group for a site admin.</summary>
     [HttpGet]
-    public Task<List<ContainerRecord>> List() => service.ListAsync();
+    public async Task<List<ContainerRecord>> List([FromQuery] long? groupId) =>
+        await service.ListAsync(await access.ScopeAsync(groupId));
 
     [HttpGet("{id}")]
-    public Task<ContainerRecord> Get(string id) => service.GetAsync(id);
+    public async Task<ContainerRecord> Get(string id)
+    {
+        await access.ContainerAsync(id, GroupPermission.View);
+        return await service.GetAsync(id);
+    }
 
     [HttpPost]
     public async Task<ActionResult<ContainerRecord>> Create(CreateContainerRequest request)
     {
-        ContainerRecord created = await service.CreateAsync(request);
+        if (request.GroupId == null) throw new ArgumentException("groupId is required");
+        GroupAccess a = await access.GroupAsync(request.GroupId.Value, GroupPermission.Operate, requireActive: true);
+        ContainerRecord created = await service.CreateAsync(a.Group, request);
         return CreatedAtAction(nameof(Get), new { id = created.Id }, created);
     }
 
     [HttpPost("{id}/start")]
-    public Task<ContainerRecord> Start(string id) => service.StartAsync(id);
+    public async Task<ContainerRecord> Start(string id)
+    {
+        await access.ContainerAsync(id, GroupPermission.Operate, requireActive: true);
+        return await service.StartAsync(id);
+    }
 
     [HttpPost("{id}/stop")]
-    public Task<ContainerRecord> Stop(string id) => service.StopAsync(id);
+    public async Task<ContainerRecord> Stop(string id)
+    {
+        await access.ContainerAsync(id, GroupPermission.Operate);
+        return await service.StopAsync(id);
+    }
 
     /// <summary>PDF report of one container (settings, usage, processes, packages, events).</summary>
     [HttpGet("{id}/report.pdf")]
     public async Task<IActionResult> Report(string id, CancellationToken token)
     {
-        byte[] pdf = await reports.BuildAsync(id, token);
+        await access.ContainerAsync(id, GroupPermission.View);
+        byte[] pdf = await reports.BuildAsync(null, id, token);
         ContainerRecord r = await service.GetAsync(id);
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         return File(pdf, "application/pdf", $"silo-{r.Hostname}-{stamp}.pdf");
     }
 
+    /// <summary>Changes the limits, within the group's quota.</summary>
     [HttpPatch("{id}/limits")]
-    public Task<ContainerRecord> UpdateLimits(string id, UpdateLimitsRequest request) =>
-        service.UpdateLimitsAsync(id, request);
+    public async Task<ContainerRecord> UpdateLimits(string id, UpdateLimitsRequest request)
+    {
+        (_, GroupAccess a) = await access.ContainerAsync(id, GroupPermission.Operate, requireActive: true);
+        return await service.UpdateLimitsAsync(id, a.Group, request);
+    }
 
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(string id)
     {
+        await access.ContainerAsync(id, GroupPermission.Operate);
         await service.DeleteAsync(id);
         return NoContent();
     }
 
     /// <summary>Alpine packages installed in a running container (apk).</summary>
     [HttpGet("{id}/packages")]
-    public Task<List<PackageInfo>> Packages(string id) => packages.ListAsync(id);
+    public async Task<List<PackageInfo>> Packages(string id)
+    {
+        await access.ContainerAsync(id, GroupPermission.View);
+        return await packages.ListAsync(id);
+    }
 
     /// <summary>Searches the Alpine repositories (name or description).</summary>
     [HttpGet("{id}/packages/search")]
-    public Task<List<PackageInfo>> SearchPackages(string id, [FromQuery] string q) => packages.SearchAsync(id, q);
+    public async Task<List<PackageInfo>> SearchPackages(string id, [FromQuery] string q)
+    {
+        await access.ContainerAsync(id, GroupPermission.Operate);
+        return await packages.SearchAsync(id, q);
+    }
 
     /// <summary>Installs packages (apk add). 422 with apk's output if it fails.</summary>
     [HttpPost("{id}/packages")]
-    public Task<PackageChangeResult> InstallPackages(string id, InstallPackagesRequest request) =>
-        packages.InstallAsync(id, request.Packages);
+    public async Task<PackageChangeResult> InstallPackages(string id, InstallPackagesRequest request)
+    {
+        await access.ContainerAsync(id, GroupPermission.Operate, requireActive: true);
+        return await packages.InstallAsync(id, request.Packages);
+    }
 
     /// <summary>Removes a package (apk del).</summary>
     [HttpDelete("{id}/packages/{name}")]
-    public Task<PackageChangeResult> RemovePackage(string id, string name) => packages.RemoveAsync(id, name);
+    public async Task<PackageChangeResult> RemovePackage(string id, string name)
+    {
+        await access.ContainerAsync(id, GroupPermission.Operate, requireActive: true);
+        return await packages.RemoveAsync(id, name);
+    }
 
     /// <summary>Live usage of one container (CPU, memory, network) and its processes.</summary>
     [HttpGet("{id}/stats")]
-    public Task<ContainerStatsDetail> Stats(string id) => stats.GetOneAsync(id);
+    public async Task<ContainerStatsDetail> Stats(string id)
+    {
+        await access.ContainerAsync(id, GroupPermission.View);
+        return await stats.GetOneAsync(id);
+    }
 
     /// <summary>
     /// Web shell: a WebSocket to a shell inside a running container (see
@@ -103,6 +152,8 @@ public class ContainersController(
         ShellSession shell;
         try
         {
+            // A shell is root inside the container: write access (not for supervisors).
+            await access.ContainerAsync(id, GroupPermission.Shell, requireActive: true);
             shell = await service.OpenShellAsync(id, cols, rows);
         }
         catch (Exception e)
@@ -123,6 +174,9 @@ public class ContainersController(
     }
 
     [HttpGet("{id}/events")]
-    public Task<List<ContainerEvent>> Events(string id, [FromQuery] int limit = 100) =>
-        service.GetEventsAsync(id, limit);
+    public async Task<List<ContainerEvent>> Events(string id, [FromQuery] int limit = 100)
+    {
+        await access.ContainerAsync(id, GroupPermission.View);
+        return await service.GetEventsAsync(id, limit);
+    }
 }

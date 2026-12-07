@@ -17,12 +17,13 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
     // and the engine in step. Actions take about a second at most.
     private static readonly SemaphoreSlim Lock = new(1, 1);
 
-    public async Task<List<ContainerRecord>> ListAsync()
+    /// <summary>Every container (groupId null: site admins) or the containers of one group.</summary>
+    public async Task<List<ContainerRecord>> ListAsync(long? groupId = null)
     {
         await Lock.WaitAsync();
         try
         {
-            List<ContainerRecord> all = await containers.GetAllAsync();
+            List<ContainerRecord> all = await containers.GetAllAsync(groupId);
             foreach (ContainerRecord record in all)
             {
                 await SyncStatusAsync(record);
@@ -54,18 +55,31 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
         return await events.GetByContainerAsync(id, Math.Clamp(limit, 1, 500));
     }
 
-    /// <summary>Saves a new container (status "created"). Nothing runs until Start.</summary>
-    public async Task<ContainerRecord> CreateAsync(CreateContainerRequest request)
+    /// <summary>
+    /// Saves a new container (status "created") in a group. Nothing runs
+    /// until Start. The group's quota is checked here, under the lock, so
+    /// two creates at once can't both take the last place.
+    /// </summary>
+    public async Task<ContainerRecord> CreateAsync(GroupRecord group, CreateContainerRequest request)
     {
         await Lock.WaitAsync();
         try
         {
+            int count = await containers.CountByGroupAsync(group.Id);
+            if (count >= group.MaxContainers)
+            {
+                throw new QuotaException(
+                    $"the group {group.Name} already has {count} of its {group.MaxContainers} containers");
+            }
+
             // The engine checks every value (ArgumentException -> 400).
+            // Values left out get the engine's default, lowered to the quota.
             var c = new Container();
             if (request.Hostname != null) c.SetHostname(request.Hostname);
-            if (request.Memory != null) c.SetMemory(request.Memory);
-            if (request.CpuPercent != null) c.SetCpu(request.CpuPercent.Value);
-            if (request.MaxPids != null) c.SetPids(request.MaxPids.Value);
+            c.SetMemory(request.Memory ?? Quotas.DefaultMemory(group, c.Memory));
+            c.SetCpu(request.CpuPercent ?? Math.Min(c.CpuPercent, group.MaxCpuPercent));
+            c.SetPids(request.MaxPids ?? Math.Min(c.MaxPids, group.MaxPids));
+            Quotas.Check(group, c.Memory, c.CpuPercent, c.MaxPids);
 
             // The IP is reserved now, not at Start: the engine only knows the
             // IPs of started containers, and the DB also knows the created ones.
@@ -96,6 +110,8 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
                 MaxPids = c.MaxPids,
                 Ip = c.Ip,
                 Status = ContainerStatus.Created,
+                GroupId = group.Id,
+                GroupName = group.Name,
             };
             await containers.InsertAsync(record);
             await events.InsertAsync(record.Id, "created",
@@ -124,6 +140,18 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
         {
             c.Start();
         }
+        // Its network port only talks to the ports of its own group. Without
+        // that rule it can't reach any container (fail closed), so a failure
+        // here stops it again rather than leaving it half connected.
+        try
+        {
+            c.Isolate(record.GroupId);
+        }
+        catch
+        {
+            try { c.Stop(); } catch (Exception e) { logger.LogError(e, "could not stop {Id} after a network failure", id); }
+            throw;
+        }
         record.Status = ContainerStatus.Running;
         record.StartedAt = DateTime.UtcNow;
         return "";
@@ -143,14 +171,16 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
         return "";
     });
 
-    /// <summary>Changes the limits. Applied immediately if the container is running.</summary>
-    public Task<ContainerRecord> UpdateLimitsAsync(string id, UpdateLimitsRequest request) =>
+    /// <summary>Changes the limits, within the group's quota. Applied immediately if the container is running.</summary>
+    public Task<ContainerRecord> UpdateLimitsAsync(string id, GroupRecord group, UpdateLimitsRequest request) =>
         RunActionAsync(id, "limits_updated", (record, c) =>
         {
             if (request.Memory == null && request.CpuPercent == null && request.MaxPids == null)
             {
                 throw new ArgumentException("give at least one of memory, cpuPercent, maxPids");
             }
+            Quotas.Check(group, request.Memory ?? record.Memory,
+                request.CpuPercent ?? record.CpuPercent, request.MaxPids ?? record.MaxPids);
             if (record.Status == ContainerStatus.Running)
             {
                 RequireRoot();
@@ -179,6 +209,7 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
                 try
                 {
                     ToEngine(record).Delete();
+                    Container.Unisolate(id);
                 }
                 catch (Exception e)
                 {
@@ -216,6 +247,51 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
         finally
         {
             Lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stops every running container of a group (when an admin suspends or
+    /// rejects it). Returns how many were stopped; failures are logged.
+    /// </summary>
+    public async Task<int> StopGroupAsync(long groupId)
+    {
+        int stopped = 0;
+        foreach (ContainerRecord r in await ListAsync(groupId))
+        {
+            if (r.Status != ContainerStatus.Running) continue;
+            try
+            {
+                await StopAsync(r.Id);
+                stopped++;
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "could not stop {Id} of group {Group}", r.Id, groupId);
+            }
+        }
+        return stopped;
+    }
+
+    /// <summary>
+    /// At startup: puts every started container back in its group's network
+    /// rules (they are lost on reboot, and containers made before groups
+    /// existed never had any). Needs root; skipped otherwise.
+    /// </summary>
+    public async Task RestoreIsolationAsync()
+    {
+        if (!Environment.IsPrivilegedProcess) return;
+        foreach (ContainerRecord r in await containers.GetAllAsync(null))
+        {
+            if (r.Status == ContainerStatus.Created) continue;
+            try
+            {
+                ToEngine(r).Isolate(r.GroupId);
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "could not restore the network isolation of {Id}", r.Id);
+            }
         }
     }
 
