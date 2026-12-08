@@ -4,6 +4,9 @@ ASP.NET Core Web API for [Silo](https://github.com/sirconscious/Silo-2), the tin
 container engine. It creates, lists, starts, stops, updates and deletes Alpine
 containers, and keeps their records and events in Postgres.
 
+Users log in, and every container belongs to a **group** (the tenant). See
+[Accounts, groups and roles](#accounts-groups-and-roles).
+
 ## Structure
 
 ```
@@ -11,19 +14,30 @@ Silo.Api/
 ├── Program.cs                     wiring: Npgsql data source, DAOs, service, CORS, error mapping
 ├── Controllers/
 │   ├── ContainersController.cs    HTTP endpoints, no logic
-│   └── EventsController.cs        events of every container: pages, filters, CSV export
+│   ├── EventsController.cs        events of every container: pages, filters, CSV export
+│   ├── AuthController.cs          signup, login, logout, me, password
+│   ├── GroupsController.cs        groups, members, invites sent by a group
+│   ├── InvitesController.cs       the logged-in user's invites (by id or by link token)
+│   └── AdminController.cs         site admin: users, group approval, quotas
 ├── Services/
 │   ├── ContainerService.cs        joins the engine and the DAOs; one action at a time (lock)
+│   ├── GroupService.cs / InviteService.cs / AdminService.cs
+│   ├── Quotas.cs                  per-group limits, checked on create and on limits changes
+│   ├── Auth/                      AuthService, TokenService (JWT cookie), AccessService
+│   │                              (who may do what in which group), GroupRoles (the roles)
+│   ├── Email/                     IEmailSender: ResendEmailSender, LogEmailSender; templates
 │   ├── ReportService.cs           gathers the PDF report's data (usage, processes, packages, events)
 │   ├── ReportDocument.cs          the PDF layout (QuestPDF)
 │   └── Errors.cs                  NotFoundException (404), NotRootException (503)
 ├── Dao/                           DAO pattern, plain ADO.NET (Npgsql), parameterized SQL
 │   ├── IContainerDao.cs / ContainerDao.cs
-│   └── IEventDao.cs / EventDao.cs
+│   ├── IEventDao.cs / EventDao.cs
+│   └── UserDao.cs, GroupDao.cs, InviteDao.cs
 ├── Models/                        ContainerRecord, ContainerEvent, request bodies
 ├── Data/
 │   ├── schema.sql                 tables, applied at startup (IF NOT EXISTS)
-│   └── SchemaInitializer.cs
+│   ├── SchemaInitializer.cs
+│   └── StartupTasks.cs            JWT key, moving old containers to the Default group
 └── Engine/                        vendored copy of Silo-2 (see below)
     ├── Container.cs
     └── helpers/*.sh               + resume.sh (new)
@@ -59,12 +73,24 @@ Postgres 17 (`my-postgres` in Docker, `localhost:5433`, db `mydb`). The
 connection string is in `appsettings.json` (`ConnectionStrings:Silo`); override
 it with the env var `ConnectionStrings__Silo`.
 
-- `containers`: id (12 hex), hostname, memory, cpu_percent, max_pids, ip
+- `containers`: id (12 hex), group_id (NOT NULL), hostname, memory, cpu_percent, max_pids, ip
   (unique, reserved at creation), status (`created` / `running` / `stopped`),
   created_at, updated_at, started_at, stopped_at.
 - `container_events`: id, container_id (FK, deleted with the container),
-  type, message, created_at. Indexes: `(container_id, id)`, `(type, id)` and a
+  group_id, type, message, created_at. Indexes: `(container_id, id)`, `(type, id)` and a
   trigram index on `message` (pg_trgm) for the Logs search.
+
+- `users`: email (stored lowercase, unique), name, password_hash (ASP.NET
+  `PasswordHasher`), role (`user` / `admin`), disabled, token_version (bumped
+  on password change or disable: it logs out every session).
+- `groups`: name, description, status (`pending` / `active` / `rejected` /
+  `suspended`), status_reason, quotas (max_containers, max_memory,
+  max_cpu_percent, max_pids).
+- `group_members`: group_id, user_id, role, blocked. One owner per group
+  (partial unique index).
+- `group_invites`: group_id, email, role, token_hash (SHA-256 of the link's
+  token; the token itself is never stored), status, expires_at (7 days).
+- `app_settings`: the generated JWT signing key.
 
 The status in the DB is checked against the system (the cgroup's process list)
 on every read, so after a reboot or a crash it becomes `stopped` by itself and
@@ -73,14 +99,19 @@ a `status_changed` event is logged.
 ## Endpoints
 
 Base URL `http://localhost:5014`. JSON in camelCase. OpenAPI document at
-`/openapi/v1.json`.
+`/openapi/v1.json`. Everything except `/api/health`, signup and login needs
+the login cookie. The container, events, stats and report endpoints only
+see the groups the user is in: `GET /api/containers?groupId=3` (required for
+non-admins; an admin may leave it out to see every group), and `groupId` in
+the body of `POST /api/containers`. Auth, group, invite and admin endpoints
+are listed in [Accounts, groups and roles](#accounts-groups-and-roles).
 
 | Method | Path | Body | Result |
 | --- | --- | --- | --- |
 | GET | `/api/health` | | `{ status, root }` |
 | GET | `/api/containers` | | list of containers |
 | GET | `/api/containers/{id}` | | one container |
-| POST | `/api/containers` | `{ hostname?, memory?, cpuPercent?, maxPids?, ip? }` | 201, status `created` (nothing runs yet) |
+| POST | `/api/containers` | `{ groupId, hostname?, memory?, cpuPercent?, maxPids?, ip? }` | 201, status `created` (nothing runs yet) |
 | POST | `/api/containers/{id}/start` | | `created` → start, `stopped` → resume |
 | POST | `/api/containers/{id}/stop` | | kills its processes, keeps files and IP |
 | PATCH | `/api/containers/{id}/limits` | `{ memory?, cpuPercent?, maxPids? }` | applied live if running |
@@ -103,7 +134,8 @@ Defaults (from the engine): hostname `silo`, memory `100M`, cpu `50`, pids
 `20`, IP = lowest free in `10.0.0.2`–`10.0.0.254`.
 
 Errors are problem details (`{ title, detail, status }`): 400 invalid value,
-404 unknown id, 409 wrong state (e.g. start a running container) or IP taken,
+401 not logged in, 403 not allowed (role, group not active, over quota,
+foreign Origin), 404 unknown id or another group's, 409 wrong state (e.g. start a running container) or IP taken,
 503 not running as root, 500 a script or the DB failed (`detail` has the
 script's error).
 
@@ -207,6 +239,9 @@ colors, `vi` and `top` work.
   shell when the browser leaves. If the shell can't open (unknown id, not
   running, not root), the socket closes with code 1008 and the reason.
 - `shell_opened` and `shell_closed` events are logged.
+- The login cookie comes with the WebSocket request, so the shell is checked
+  like any other endpoint: the role needs the Shell permission (not
+  supervisors) and the group must be active.
 - Browsers don't apply CORS to WebSockets, so the API checks the `Origin`
   header against `Cors:Origins` itself (403 otherwise). Without that, any web
   page open in the browser could get a root shell.
@@ -214,6 +249,133 @@ colors, `vi` and `top` work.
 How it runs: `Container.OpenShell()` opens the pty's master, then starts
 `bash -c 'exec env -i ... setsid --ctty bash shell.sh <id> <>/dev/pts/N'`,
 so .NET never forks, like the rest of the engine (`shell.sh` is unchanged).
+
+## Accounts, groups and roles
+
+### Login
+
+- `POST /api/auth/signup` `{ email, name, password }` (8+ characters) and
+  `POST /api/auth/login` `{ email, password }` set the `silo_auth` cookie: a
+  JWT (HS256, 7 days), httpOnly, SameSite=Lax. `POST /api/auth/logout` clears
+  it. `GET /api/auth/me`, `PATCH /api/auth/me` `{ name }`,
+  `POST /api/auth/password` `{ currentPassword, newPassword }`.
+- Every request reloads the user: a disabled or deleted user, or a token
+  issued before a password change, gets 401 at once.
+- The signing key is `Jwt:Key` (base64, 32+ bytes) if set; otherwise one is
+  generated at the first start and kept in `app_settings`.
+- Signup and login are rate limited (`RateLimits:AuthPerMinute`, default 10
+  per IP), invites too (`RateLimits:InvitesPerHour`, default 30 per user).
+- Unsafe requests (POST, PATCH, DELETE) from a browser must come from an
+  origin in `Cors:Origins` (CSRF protection on top of SameSite).
+
+### Creating the site admin
+
+Sign up in the web UI, then, from the `publish` folder (no sudo needed, it
+only touches the database):
+
+```bash
+./Silo.Api make-admin you@example.com
+```
+
+Or set `Admin:Email` and `Admin:Password` (and optionally `Admin:Name`) in
+configuration (user-secrets, env vars `Admin__Email`..., or
+`appsettings.json`): at startup the API creates that account, or promotes it
+if it exists. The first admin becomes the owner of the `Default` group (below).
+Admins can then promote other users from the Users page.
+
+### Groups
+
+- Anyone logged in can create a group (`POST /api/groups` `{ name, description? }`).
+  It is **pending**: members can be invited, but no container can be created
+  or started until a site admin approves it. The owner is emailed when it is
+  approved, rejected or suspended.
+- Suspending (or rejecting) a group stops its running containers; nothing can
+  be started again until it is active.
+- Containers created before groups existed are moved, at the first start, to
+  an active group named `Default`, owned by the first admin.
+- A user can be in several groups. Not being a member of a group gives 404
+  (as if it didn't exist), being a member without the right gives 403.
+
+### Roles
+
+| Role | View (containers, monitor, logs, reports) | Containers (create, start, stop, limits, delete, packages) | Shell | Members and invites | Group settings |
+| --- | --- | --- | --- | --- | --- |
+| Owner | yes | yes | yes | yes | yes |
+| Co-owner | yes | yes | yes | no | no |
+| Supervisor | yes | no | no | no | no |
+
+Site admins can do everything in every group. Roles are defined in one place,
+`Services/Auth/GroupRoles.cs`: a role is a set of `GroupPermission` flags, so a
+new role is one line there (plus its label in the web UI's `lib/api.ts`).
+
+Owner actions on members: change role (giving `owner` transfers ownership),
+kick, block (removes them and refuses future invites), unblock. Members can
+leave; the owner must transfer ownership or delete the group first.
+
+### Quotas
+
+Per group: `maxContainers`, and per container `maxMemory`, `maxCpuPercent`,
+`maxPids`. Checked when a container is created and when its limits change
+(403 with the reason). New groups get `Quotas:Default` (5 containers, 256M,
+50 %, 64 pids unless configured); an admin changes them per group.
+
+### Invites and email
+
+- `POST /api/groups/{id}/invites` `{ email, role }` (owner). The person gets an
+  email with a link `{App:FrontendUrl}/invites/{token}` (default
+  `http://localhost:3000`), and sees the invite under Notifications
+  (`GET /api/invites`, `POST /api/invites/{id}/accept|decline`). Only the
+  account with that email can accept it, so a forwarded link is useless.
+  Links expire after 7 days.
+- Email goes through [Resend](https://resend.com). The API key is read from
+  `Resend:ApiKey`; keep it out of git with user-secrets:
+
+  ```bash
+  cd Silo.Api && dotnet user-secrets set "Resend:ApiKey" "re_..."
+  ```
+
+  The API also reads the user-secrets of the user who ran `sudo`, so this works
+  for `sudo ./Silo.Api` too. The sender is `Email:From` (default
+  `Silo <onboarding@resend.dev>`; that test sender only delivers to the email
+  of the Resend account, so set your own verified domain to invite anyone).
+  Without a key, emails are written to the API's log instead.
+- If sending fails, the invite is still created (the response says
+  `emailSent: false` and why); the person still sees it under Notifications.
+
+### Admin endpoints
+
+| Method | Path | Body |
+| --- | --- | --- |
+| GET | `/api/admin/users` | |
+| PATCH | `/api/admin/users/{id}` | `{ role?, disabled?, name? }` |
+| DELETE | `/api/admin/users/{id}` | (refused while they own a group) |
+| GET | `/api/admin/groups?status=pending` | |
+| POST | `/api/admin/groups/{id}/status` | `{ status: active/rejected/suspended, reason? }` |
+| PATCH | `/api/admin/groups/{id}/quota` | `{ maxContainers, maxMemory, maxCpuPercent, maxPids }` |
+| POST | `/api/admin/groups/{id}/members` | `{ email, role }` (adds without an invite) |
+
+Groups: `GET/POST /api/groups`, `GET/PATCH/DELETE /api/groups/{id}`,
+`POST /api/groups/{id}/leave`, `GET /api/groups/{id}/members`,
+`PATCH|DELETE /api/groups/{id}/members/{userId}`,
+`POST /api/groups/{id}/members/{userId}/block|unblock`,
+`GET|POST /api/groups/{id}/invites`, `DELETE /api/groups/{id}/invites/{inviteId}`.
+
+### Network isolation between groups
+
+All containers share the bridge `silo0`, so by default any container can reach
+any other. `Engine/helpers/net-isolate.sh` (run at every start, removed at
+delete) adds the container's veth to nftables rules in their own tables:
+
+- `bridge silo_isolation`: a frame switched between two ports of `silo0` is
+  accepted only if both ports belong to the same group; anything else, and a
+  port not yet registered, is dropped (fail closed). Other bridges (docker0,
+  virbr0) are untouched.
+- `inet silo_isolation`: drops packets routed from `silo0` back into `silo0`,
+  so a container can't go around the rule through the gateway.
+
+Containers still reach the host and the internet. The rules don't survive a
+reboot (neither do the containers); the API restores them at startup for
+running containers. Check them with `sudo nft list table bridge silo_isolation`.
 
 ## Run
 
@@ -234,7 +396,11 @@ and create/list/get/limits on stopped containers work, but start, stop and
 delete return 503.
 
 CORS allows `http://localhost:3000` (Next.js dev server); change `Cors:Origins`
-in `appsettings.json`.
+in `appsettings.json` (and `App:FrontendUrl`, used in email links).
+
+At the first start with this version, the API creates the account tables and
+moves existing containers to the `Default` group. Then create the admin (see
+[Creating the site admin](#creating-the-site-admin)).
 
 ## Known limitations
 
@@ -244,3 +410,13 @@ in `appsettings.json`.
 - The hostname and IP can't change after creation.
 - The engine's own limits apply: one image (alpine), fixed command, no port
   publishing, at most 253 containers.
+- Signup doesn't verify the email address. Invites are still safe (only the
+  account with the invited address can accept), but anyone can create an
+  account with any address. Add a verification email before opening signup
+  to the internet.
+- No "forgot password" flow yet: an admin can't reset a password from the UI;
+  a user changes theirs on the Account page.
+- The cookie is not `Secure` on plain http (localhost). Behind HTTPS set
+  `Auth:SecureCookie` to `true`.
+- The Resend test sender (`onboarding@resend.dev`) only delivers to the
+  Resend account's own address.
