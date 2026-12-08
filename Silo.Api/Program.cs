@@ -164,6 +164,11 @@ app.Logger.LogInformation(resend
     ? "Email: sending with Resend as {From}"
     : "Email: no Resend:ApiKey configured, emails are written to this log instead ({From})",
     app.Configuration["Email:From"] ?? "Silo <onboarding@resend.dev>");
+if (resend && !app.Configuration["Resend:ApiKey"]!.Trim().StartsWith("re_", StringComparison.Ordinal))
+{
+    // Resend keys start with "re_"; anything else is refused with 401 at the first email.
+    app.Logger.LogWarning("Email: Resend:ApiKey doesn't look like a Resend API key (they start with \"re_\"); invitation emails will fail");
+}
 
 // First admin from configuration (Admin:Email + Admin:Password), then the
 // containers made before groups existed, then the network rules.
