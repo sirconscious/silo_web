@@ -5,6 +5,27 @@ Next.js + [shadcn/ui](https://ui.shadcn.com) interface for the Silo API
 them, edits their limits, shows each container's details and event log, and
 opens a web shell into running containers.
 
+**Accounts and groups.** Everyone logs in (`/login`, `/signup`). Containers,
+the monitor and the logs belong to a **group**; the switcher at the top of the
+sidebar picks the current one (site admins also get **All groups**). The
+pages show only what the user's role allows: a supervisor sees everything but
+gets no create, start, stop, limits, packages or shell buttons.
+
+- **Groups** (`/groups`): create a group (it waits for an admin's approval
+  before containers can be created), and for each group its members (change
+  role, kick, block, transfer ownership), invitations (invite by email, revoke),
+  edit, leave or delete.
+- **Notifications** (`/notifications`): pending invitations, with Accept and
+  Decline; the sidebar shows how many. The link in the invitation email opens
+  `/invites/<token>`, which asks to log in or sign up first if needed.
+- **Account** (`/account`): name and password.
+- **Administration** (admins only): **Users** (`/admin/users`: role, disable,
+  delete) and **All groups** (`/admin/groups`: approve, reject, suspend,
+  reactivate, quotas; the sidebar shows how many are pending).
+
+How the admin account is created, the roles and the quotas are described in
+[`Silo.Api/README.md`](../Silo.Api/README.md#accounts-groups-and-roles).
+
 A running container's page has a **Packages** card: one-click installs of
 common tools missing from BusyBox (bash, curl, htop, vim, git, python3,
 iproute2...), a search of the Alpine repositories, the installed packages
@@ -46,7 +67,8 @@ window and offers Reconnect after `exit`.
    npm run dev
    ```
 
-   Open http://localhost:3000. The API must allow this origin (CORS
+   Open http://localhost:3000 and sign up. The first admin is made with
+   `./Silo.Api make-admin <email>` in `publish/` (see the API's README). The API must allow this origin (CORS
    `Cors:Origins` in `Silo.Api/appsettings.json`, `http://localhost:3000` by default).
 
 The API URL defaults to `http://localhost:5014`. To change it, set
@@ -55,14 +77,29 @@ The API URL defaults to `http://localhost:5014`. To change it, set
 ## Structure
 
 ```
+proxy.ts                       no login cookie: redirect to /login?next=<page>
 app/
-├── layout.tsx                 collapsible sidebar + top bar, toaster
-├── page.tsx                   container list
-├── containers/[id]/page.tsx   container details + event log
-├── containers/[id]/shell/     the shell alone, in its own browser window
-├── monitor/page.tsx           live usage (?id= selects a container)
-└── logs/page.tsx              events of every container (filters + page in the URL)
+├── layout.tsx                 toaster, tooltips
+├── (auth)/                    login and signup (no sidebar)
+└── (app)/                     everything behind the login, inside the sidebar layout
+    ├── layout.tsx             SessionProvider + sidebar + top bar
+    ├── page.tsx               container list of the current group
+    ├── containers/[id]/page.tsx   container details + event log
+    ├── containers/[id]/shell/     the shell alone, in its own browser window
+    ├── monitor/page.tsx       live usage (?id= selects a container)
+    ├── logs/page.tsx          events (filters + page in the URL)
+    ├── groups/, groups/[id]/  my groups, one group's members and invites
+    ├── notifications/         pending invitations
+    ├── invites/[token]/       the page the invitation email links to
+    ├── account/
+    └── admin/users/, admin/groups/
 components/
+├── session-provider.tsx       useSession(): user, groups, invites, current group, can(permission)
+├── app-shell.tsx              sidebar + top bar; pages remount when the group changes
+├── auth/auth-form.tsx         login / signup form (only same-site ?next= redirects)
+├── groups/                    groups page, group page, create dialog, status badge, notices
+├── admin/                     users page, groups page, approve/reject/suspend, quota dialog
+├── notifications-page.tsx, invite-link-page.tsx, account-page.tsx
 ├── container-list.tsx         table, polls the API every 3 s
 ├── container-details.tsx      overview card + event log, polls every 3 s
 ├── container-actions.tsx      Start / Stop, Limits, Delete (with confirmation)
@@ -71,7 +108,7 @@ components/
 ├── packages-card.tsx          install / search / remove Alpine packages (apk)
 ├── export-pdf-button.tsx      downloads the PDF report (all containers or one)
 ├── status-badge.tsx
-├── app-sidebar.tsx            shadcn Sidebar (collapses to icons, Ctrl/Cmd+B): pages + containers
+├── app-sidebar.tsx            shadcn Sidebar (collapses to icons, Ctrl/Cmd+B): group switcher, pages, user menu
 ├── api-status.tsx             sidebar footer: health check every 10 s (online / not root / unreachable)
 ├── web-terminal.tsx           xterm.js terminal on the shell WebSocket
 ├── shell-window.tsx           Shell button + movable, resizable terminal window
@@ -82,7 +119,8 @@ components/monitor/            Monitor page: cards, meters, charts (shadcn chart
 components/logs/logs-page.tsx  Logs page: filters, table, shadcn Pagination, Export CSV
 hooks/use-poll.ts              load + refresh while the tab is visible
 lib/
-├── api.ts                     typed client, turns problem details into ApiError
+├── api.ts                     typed client (sends the login cookie), turns problem details
+│                              into ApiError; a 401 sends the user to the login page
 ├── toast.ts                   error toasts: "<action> failed (status): title" + detail
 ├── shell.ts                   pop-out window, shell error toasts
 └── format.ts                  dates
@@ -93,4 +131,7 @@ no Next.js API routes.
 
 ## Not done yet
 
-- Polling, not push: the list refreshes every 3 seconds.
+- Polling, not push: the list refreshes every 3 seconds, the session (groups,
+  invitations) every 20 seconds and on every page change.
+- In `next dev`, the Next.js dev badge sits on top of the user menu at the
+  bottom of the sidebar; collapse the badge, or open the menu from its top half.
