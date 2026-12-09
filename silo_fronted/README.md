@@ -52,6 +52,14 @@ container, type, dates and text; the filters and the page are in the URL.
 downloads a report built by the API: settings, status, live usage against the
 limits, top processes, installed packages and recent events.
 
+The **Assistant** page (`/assistant`) is a chat with the AI agent
+([`../silo_Agent`](../silo_Agent/README.md)) about the current group: replies
+stream in, each tool the agent uses shows as a step you can expand, and
+stopping, deleting, lowering limits, removing packages and member changes show
+an **Approve / Reject** card first. The agent acts with your login and role
+(read-only for supervisors). **New conversation** starts over. The agent's URL
+defaults to `http://localhost:5015` (`NEXT_PUBLIC_SILO_AGENT_URL`).
+
 The **Shell** button opens a terminal in a floating window: drag its title bar
 to move it, drag the bottom-right corner to resize it. The pop-out button moves
 the shell to its own browser window (`/containers/<id>/shell`), which fills the
@@ -93,6 +101,7 @@ app/
     ├── containers/[id]/shell/     the shell alone, in its own browser window
     ├── monitor/page.tsx       live usage (?id= selects a container)
     ├── logs/page.tsx          events (filters + page in the URL)
+    ├── assistant/page.tsx     chat with the AI agent (silo_Agent)
     ├── groups/, groups/[id]/  my groups, one group's members and invites
     ├── notifications/         pending invitations
     ├── invites/[token]/       the page the invitation email links to
@@ -125,17 +134,19 @@ components/
 components/monitor/            Monitor page: cards, meters, charts (shadcn chart / recharts),
                                process list; history.ts keeps the last 60 s per container
 components/logs/logs-page.tsx  Logs page: filters, table, shadcn Pagination, Export CSV
+components/assistant/assistant-page.tsx  Assistant page: streamed chat, tool steps, Approve / Reject
 hooks/use-poll.ts              load + refresh while the tab is visible
 lib/
 ├── api.ts                     typed client (sends the login cookie), turns problem details
 │                              into ApiError; a 401 sends the user to the login page
 ├── toast.ts                   error toasts: "<action> failed (status): title" + detail
 ├── shell.ts                   pop-out window, shell error toasts
+├── agent.ts                   client for silo_Agent: session, history, chat (SSE over fetch)
 └── format.ts                  dates
 ```
 
-Everything talks to the API from the browser (client components); there are
-no Next.js API routes.
+Everything talks to the API (and the agent) from the browser (client
+components); there are no Next.js API routes.
 
 ## Not done yet
 

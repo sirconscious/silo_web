@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation"
 import {
   ActivityIcon,
   BellIcon,
+  BotIcon,
   BoxesIcon,
   CheckIcon,
   ChevronsUpDownIcon,
@@ -202,6 +203,7 @@ function GroupNav({ pathname }: { pathname: string }) {
           </SidebarMenuItem>
           <NavItem href="/monitor" icon={<ActivityIcon />} label="Monitor" active={pathname.startsWith("/monitor")} />
           <NavItem href="/logs" icon={<ScrollTextIcon />} label="Logs" active={pathname.startsWith("/logs")} />
+          <NavItem href="/assistant" icon={<BotIcon />} label="Assistant" active={pathname.startsWith("/assistant")} />
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
