@@ -2,7 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
-import { BanIcon, CheckIcon, ShieldIcon, Trash2Icon, UsersIcon } from "lucide-react"
+import { BanIcon, CheckIcon, ShieldIcon, ShieldOffIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ErrorCard } from "@/components/container-list"
@@ -40,6 +40,7 @@ export function AdminUsersPage() {
   const { data, error, reload } = usePoll(adminApi.users, 10000)
   const [filter, setFilter] = useState("")
   const [deleting, setDeleting] = useState<AdminUser | null>(null)
+  const [resetting, setResetting] = useState<AdminUser | null>(null)
 
   async function update(u: AdminUser, body: { role?: SiteRole; disabled?: boolean }, done: string) {
     try {
@@ -106,6 +107,11 @@ export function AdminUsersPage() {
                           {u.user.name}
                           {self && <span className="text-muted-foreground">(you)</span>}
                           {u.user.disabled && <Badge variant="destructive">Disabled</Badge>}
+                          {u.user.twoFactorEnabled && (
+                            <Badge variant="outline" title="Logs in with a code from an authenticator app">
+                              2FA
+                            </Badge>
+                          )}
                         </div>
                         <div className="text-xs text-muted-foreground">{u.user.email}</div>
                       </TableCell>
@@ -150,6 +156,11 @@ export function AdminUsersPage() {
                               <BanIcon /> Disable
                             </Button>
                           )}
+                          {u.user.twoFactorEnabled && (
+                            <Button size="sm" variant="ghost" onClick={() => setResetting(u)} title="Turn off their two-factor login (lost phone)">
+                              <ShieldOffIcon /> Reset 2FA
+                            </Button>
+                          )}
                           <Button size="sm" variant="ghost" className="text-destructive" disabled={self} onClick={() => setDeleting(u)}>
                             <Trash2Icon /> Delete
                           </Button>
@@ -170,6 +181,37 @@ export function AdminUsersPage() {
           </CardContent>
         </Card>
       )}
+      <AlertDialog open={resetting !== null} onOpenChange={(o) => !o && setResetting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset the two-factor login of {resetting?.user.email}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              For someone who lost their phone and their recovery codes. They will log in with their
+              password alone, and can turn two-factor on again from their Account page. Make sure
+              the request really comes from them.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={async () => {
+                const u = resetting
+                setResetting(null)
+                if (!u) return
+                try {
+                  await adminApi.resetTwoFactor(u.user.id)
+                  toast.success(`Two-factor login of ${u.user.email} turned off`)
+                  reload()
+                } catch (err) {
+                  toastError("Reset 2FA", err)
+                }
+              }}
+            >
+              Reset
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={deleting !== null} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

@@ -320,6 +320,8 @@ export interface User {
   disabled: boolean
   createdAt: string
   lastLoginAt: string | null
+  /** Logging in asks for a code from an authenticator app. */
+  twoFactorEnabled: boolean
 }
 
 export type GroupStatus = "pending" | "active" | "rejected" | "suspended"
@@ -377,7 +379,37 @@ export interface InviteResult {
   invite: Invite
   emailSent: boolean
   emailError: string | null
+  /** The invite link, to share another way than email. */
+  link: string
+  /** The link as a QR code (PNG data URI). */
+  qrPng: string
 }
+
+/** A new link for an existing invite (the previous one stops working). */
+export interface InviteLink {
+  link: string
+  qrPng: string
+  expiresAt: string
+}
+
+export interface TwoFactorStatus {
+  enabled: boolean
+  enabledAt: string | null
+  recoveryCodesLeft: number
+}
+
+export interface TwoFactorSetup {
+  /** The secret as text, in groups of 4, for typing it into the app by hand. */
+  secret: string
+  otpAuthUri: string
+  qrPng: string
+}
+
+/** A code from the authenticator app, or a recovery code. */
+export type TwoFactorCode = { code: string } | { recoveryCode: string }
+
+/** The password step of a login: the user, or "now the code". */
+export type LoginResult = User | { twoFactorRequired: true }
 
 export interface Membership {
   groupId: number
@@ -403,7 +435,18 @@ const g = (id: number) => `/api/groups/${id}`
 export const authApi = {
   me: () => request<User>("/api/auth/me"),
   login: (email: string, password: string) =>
-    request<User>("/api/auth/login", { method: "POST", body: json({ email, password }) }),
+    request<LoginResult>("/api/auth/login", { method: "POST", body: json({ email, password }) }),
+  /** Second step of a login with two-factor. */
+  loginTwoFactor: (code: TwoFactorCode) =>
+    request<User>("/api/auth/login/2fa", { method: "POST", body: json(code) }),
+  twoFactor: () => request<TwoFactorStatus>("/api/auth/2fa"),
+  twoFactorSetup: () => request<TwoFactorSetup>("/api/auth/2fa/setup", { method: "POST" }),
+  twoFactorEnable: (code: string) =>
+    request<{ recoveryCodes: string[] }>("/api/auth/2fa/enable", { method: "POST", body: json({ code }) }),
+  twoFactorDisable: (code: TwoFactorCode) =>
+    request<void>("/api/auth/2fa/disable", { method: "POST", body: json(code) }),
+  newRecoveryCodes: (code: TwoFactorCode) =>
+    request<{ recoveryCodes: string[] }>("/api/auth/2fa/recovery-codes", { method: "POST", body: json(code) }),
   signup: (email: string, name: string, password: string) =>
     request<User>("/api/auth/signup", { method: "POST", body: json({ email, name, password }) }),
   logout: () => request<void>("/api/auth/logout", { method: "POST" }),
@@ -438,6 +481,9 @@ export const groupsApi = {
   invites: (id: number) => request<Invite[]>(`${g(id)}/invites`),
   invite: (id: number, email: string, role: string) =>
     request<InviteResult>(`${g(id)}/invites`, { method: "POST", body: json({ email, role }) }),
+  /** A new link + QR code for a pending invite; the previous link stops working. */
+  renewInviteLink: (id: number, inviteId: number) =>
+    request<InviteLink>(`${g(id)}/invites/${inviteId}/link`, { method: "POST" }),
   revokeInvite: (id: number, inviteId: number) =>
     request<void>(`${g(id)}/invites/${inviteId}`, { method: "DELETE" }),
 }
@@ -458,6 +504,8 @@ export const adminApi = {
   updateUser: (id: number, body: { role?: SiteRole; disabled?: boolean; name?: string }) =>
     request<AdminUser>(`/api/admin/users/${id}`, { method: "PATCH", body: json(body) }),
   deleteUser: (id: number) => request<void>(`/api/admin/users/${id}`, { method: "DELETE" }),
+  /** Turns off a user's two-factor login (lost phone). */
+  resetTwoFactor: (id: number) => request<AdminUser>(`/api/admin/users/${id}/2fa`, { method: "DELETE" }),
   groups: (status?: GroupStatus) =>
     request<Group[]>(`/api/admin/groups${status ? `?status=${status}` : ""}`),
   setStatus: (id: number, status: "active" | "rejected" | "suspended", reason?: string) =>

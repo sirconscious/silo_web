@@ -8,7 +8,8 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { ApiError, authApi } from "@/lib/api"
+import { TwoFactorCodeForm } from "@/components/auth/two-factor-code"
+import { ApiError, authApi, type TwoFactorCode } from "@/lib/api"
 
 /** Only go back to a page of this app (no open redirect to another site). */
 function safeNext(next: string | null) {
@@ -21,6 +22,8 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const next = safeNext(params.get("next"))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // The password was right and the account uses two-factor: now the code.
+  const [needCode, setNeedCode] = useState(false)
   const signup = mode === "signup"
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
@@ -40,13 +43,57 @@ export function AuthForm({ mode }: { mode: "login" | "signup" }) {
         // A new account has no group yet: create one or accept an invite.
         router.replace(next ?? "/groups")
       } else {
-        await authApi.login(email, password)
+        const r = await authApi.login(email, password)
+        if ("twoFactorRequired" in r) {
+          setNeedCode(true)
+          setBusy(false)
+          return
+        }
         router.replace(next ?? "/")
       }
     } catch (err) {
       setError(err instanceof ApiError ? (err.detail ?? err.title) : String(err))
       setBusy(false)
     }
+  }
+
+  async function sendCode(code: TwoFactorCode) {
+    setError(null)
+    try {
+      await authApi.loginTwoFactor(code)
+      router.replace(next ?? "/")
+    } catch (err) {
+      const message = err instanceof ApiError ? (err.detail ?? err.title) : String(err)
+      setError(message)
+      // The 5 minutes to type the code are over: back to the password.
+      if (message.includes("timed out")) setNeedCode(false)
+      throw err
+    }
+  }
+
+  if (needCode) {
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-xl">Two-factor login</CardTitle>
+          <CardDescription>Enter the 6-digit code from your authenticator app.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3">
+          <TwoFactorCodeForm onSubmit={sendCode} submitLabel="Log in" />
+          {error && <p className="text-center text-sm text-destructive">{error}</p>}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setNeedCode(false)
+              setError(null)
+            }}
+          >
+            Back
+          </Button>
+        </CardContent>
+      </Card>
+    )
   }
 
   const other = signup ? "/login" : "/signup"
