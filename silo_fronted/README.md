@@ -14,13 +14,18 @@ gets no create, start, stop, limits, packages or shell buttons.
 - **Groups** (`/groups`): create a group (it waits for an admin's approval
   before containers can be created), and for each group its members (change
   role, kick, block, transfer ownership), invitations (invite by email, revoke),
-  edit, leave or delete.
+  edit, leave or delete. After inviting, a dialog shows the invitation link
+  and its QR code (copy the link, download the PNG), to share it without email;
+  **Link / QR** on a pending invitation makes a new one.
 - **Notifications** (`/notifications`): pending invitations, with Accept and
   Decline; the sidebar shows how many. The link in the invitation email opens
   `/invites/<token>`, which asks to log in or sign up first if needed.
-- **Account** (`/account`): name and password.
+- **Account** (`/account`): name, password, and **two-factor login**: scan a
+  QR code with an authenticator app, confirm with a code, save the 10 recovery
+  codes; then the login page asks for the 6-digit code (shadcn InputOTP) after
+  the password, or a recovery code.
 - **Administration** (admins only): **Users** (`/admin/users`: role, disable,
-  delete) and **All groups** (`/admin/groups`: approve, reject, suspend,
+  delete, reset someone's two-factor login) and **All groups** (`/admin/groups`: approve, reject, suspend,
   reactivate, quotas; the sidebar shows how many are pending).
 
 How the admin account is created, the roles and the quotas are described in
@@ -100,6 +105,9 @@ components/
 ├── groups/                    groups page, group page, create dialog, status badge, notices
 ├── admin/                     users page, groups page, approve/reject/suspend, quota dialog
 ├── notifications-page.tsx, invite-link-page.tsx, account-page.tsx
+├── two-factor-card.tsx        Account page: turn two-factor on/off, recovery codes
+├── auth/two-factor-code.tsx   6-digit code (InputOTP) or recovery code form
+├── qr-share.tsx               QR code + link with Copy and Download
 ├── container-list.tsx         table, polls the API every 3 s
 ├── container-details.tsx      overview card + event log, polls every 3 s
 ├── container-actions.tsx      Start / Stop, Limits, Delete (with confirmation)

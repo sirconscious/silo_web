@@ -78,6 +78,11 @@ public class GroupsController(GroupService groups, InviteService invites) : Cont
     public async Task<ActionResult<InviteResult>> Invite(long id, InviteRequest request) =>
         StatusCode(201, await invites.CreateAsync(id, request));
 
+    /// <summary>A new link and QR code for a pending invite (the previous link stops working).</summary>
+    [EnableRateLimiting("invite")]
+    [HttpPost("{id:long}/invites/{inviteId:long}/link")]
+    public Task<InviteLink> RenewLink(long id, long inviteId) => invites.RenewLinkAsync(id, inviteId);
+
     [HttpDelete("{id:long}/invites/{inviteId:long}")]
     public async Task<IActionResult> Revoke(long id, long inviteId)
     {

@@ -22,6 +22,8 @@ public class UserRecord
     [JsonIgnore] public int TokenVersion { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
+    /// <summary>Logging in asks for a code from an authenticator app.</summary>
+    public bool TwoFactorEnabled { get; set; }
 
     [JsonIgnore] public bool IsAdmin => Role == SiteRoles.Admin;
 }
@@ -130,6 +132,8 @@ public record SignupRequest(string? Email, string? Name, string? Password);
 public record LoginRequest(string? Email, string? Password);
 public record ChangePasswordRequest(string? CurrentPassword, string? NewPassword);
 public record UpdateProfileRequest(string? Name);
+/// <summary>A code from the authenticator app (6 digits), or one of the recovery codes.</summary>
+public record TwoFactorCodeRequest(string? Code, string? RecoveryCode);
 
 public record CreateGroupRequest(string? Name, string? Description);
 public record UpdateGroupRequest(string? Name, string? Description);

@@ -22,7 +22,8 @@ public interface IUserDao
 public class UserDao(NpgsqlDataSource dataSource) : IUserDao
 {
     private const string Columns =
-        "id, email, name, password_hash, role, disabled, token_version, created_at, last_login_at";
+        "id, email, name, password_hash, role, disabled, token_version, created_at, last_login_at, " +
+        "EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = users.id AND t.enabled)";
 
     public Task<UserRecord?> GetByIdAsync(long id) => OneAsync($"SELECT {Columns} FROM users WHERE id = $1", id);
 
@@ -111,5 +112,6 @@ public class UserDao(NpgsqlDataSource dataSource) : IUserDao
         TokenVersion = r.GetInt32(6),
         CreatedAt = r.GetDateTime(7),
         LastLoginAt = r.IsDBNull(8) ? null : r.GetDateTime(8),
+        TwoFactorEnabled = r.GetBoolean(9),
     };
 }

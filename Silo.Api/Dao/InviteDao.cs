@@ -16,6 +16,8 @@ public interface IInviteDao
     Task InsertAsync(InviteRecord invite);
     /// <summary>Only changes a pending invite. False if it wasn't pending anymore.</summary>
     Task<bool> SetStatusAsync(long id, string status);
+    /// <summary>A new link for a pending invite: new token hash and expiry. False if it isn't pending.</summary>
+    Task<bool> RenewTokenAsync(long id, string tokenHash, DateTime expiresAt);
     /// <summary>Revokes every pending invite of an email in a group (when blocked or added directly).</summary>
     Task RevokePendingAsync(long groupId, string email);
 }
@@ -71,6 +73,16 @@ public class InviteDao(NpgsqlDataSource dataSource) : IInviteDao
             """);
         cmd.Parameters.Add(new NpgsqlParameter { Value = id });
         cmd.Parameters.Add(new NpgsqlParameter { Value = status });
+        return await cmd.ExecuteNonQueryAsync() > 0;
+    }
+
+    public async Task<bool> RenewTokenAsync(long id, string tokenHash, DateTime expiresAt)
+    {
+        await using NpgsqlCommand cmd = dataSource.CreateCommand(
+            "UPDATE group_invites SET token_hash = $2, expires_at = $3 WHERE id = $1 AND status = 'pending'");
+        cmd.Parameters.Add(new NpgsqlParameter { Value = id });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = tokenHash });
+        cmd.Parameters.Add(new NpgsqlParameter { Value = expiresAt });
         return await cmd.ExecuteNonQueryAsync() > 0;
     }
 

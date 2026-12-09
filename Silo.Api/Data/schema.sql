@@ -148,3 +148,34 @@ CREATE INDEX IF NOT EXISTS containers_group_idx ON containers (group_id);
 -- a group walks its own index instead of joining every event.
 ALTER TABLE container_events ADD COLUMN IF NOT EXISTS group_id BIGINT NULL;
 CREATE INDEX IF NOT EXISTS container_events_group_idx ON container_events (group_id, id);
+
+-- Two-factor login (TOTP, authenticator apps). One row per user who started
+-- or finished the setup. The secrets are encrypted with ASP.NET Data
+-- Protection (keys in data_protection_keys), never stored in clear.
+CREATE TABLE IF NOT EXISTS user_totp (
+    user_id        BIGINT      PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    -- The secret in use, once enabled.
+    secret         TEXT        NULL,
+    -- A secret shown as a QR code but not confirmed with a code yet.
+    pending_secret TEXT        NULL,
+    enabled        BOOLEAN     NOT NULL DEFAULT FALSE,
+    -- The last 30-second time step accepted: a code works only once.
+    last_step      BIGINT      NULL,
+    enabled_at     TIMESTAMPTZ NULL
+);
+
+-- One-time recovery codes, for a lost phone. SHA-256 of the code, never the code.
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+    id         BIGSERIAL   PRIMARY KEY,
+    user_id    BIGINT      NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash  CHAR(64)    NOT NULL,
+    used_at    TIMESTAMPTZ NULL,
+    UNIQUE (user_id, code_hash)
+);
+
+-- ASP.NET Data Protection's key ring (it encrypts the TOTP secrets). Kept
+-- here so that every start, as root or not, uses the same keys.
+CREATE TABLE IF NOT EXISTS data_protection_keys (
+    friendly_name TEXT PRIMARY KEY,
+    xml           TEXT NOT NULL
+);

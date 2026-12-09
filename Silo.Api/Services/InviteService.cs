@@ -15,6 +15,18 @@ public class InviteResult
     public bool EmailSent { get; set; }
     /// <summary>Why the email failed (the invite still shows in the person's notifications).</summary>
     public string? EmailError { get; set; }
+    /// <summary>The invite link, to share another way (only the invited email's account can use it).</summary>
+    public string Link { get; set; } = "";
+    /// <summary>The link as a QR code (PNG data URI).</summary>
+    public string QrPng { get; set; } = "";
+}
+
+/// <summary>A new link for an existing invite, and its QR code.</summary>
+public class InviteLink
+{
+    public string Link { get; set; } = "";
+    public string QrPng { get; set; } = "";
+    public DateTime ExpiresAt { get; set; }
 }
 
 /// <summary>
@@ -70,10 +82,10 @@ public class InviteService(
             throw new ConflictException($"{address} was invited at the same moment: try again");
         }
 
-        var result = new InviteResult { Invite = invite };
+        string link = LinkFor(token);
+        var result = new InviteResult { Invite = invite, Link = link, QrPng = QrCodes.PngDataUri(link) };
         try
         {
-            string link = (config["App:FrontendUrl"] ?? "http://localhost:3000").TrimEnd('/') + "/invites/" + token;
             await email.SendAsync(EmailTemplates.Invite(address, a.Group.Name, me.User.Name, role, link, invite.ExpiresAt));
             result.EmailSent = true;
         }
@@ -84,6 +96,29 @@ public class InviteService(
         }
         return result;
     }
+
+    /// <summary>
+    /// A new link (and QR code) for a pending invite, also valid 7 more days.
+    /// The token is only stored hashed, so the old link can't be shown again:
+    /// it stops working.
+    /// </summary>
+    public async Task<InviteLink> RenewLinkAsync(long groupId, long inviteId)
+    {
+        await access.GroupAsync(groupId, GroupPermission.ManageMembers);
+        InviteRecord? invite = await invites.GetByIdAsync(inviteId);
+        if (invite == null || invite.GroupId != groupId) throw new NotFoundException($"invite {inviteId} not found");
+        string token = NewToken();
+        DateTime expires = DateTime.UtcNow.Add(Lifetime);
+        if (!await invites.RenewTokenAsync(inviteId, Hash(token), expires))
+        {
+            throw new ConflictException($"the invite is already {invite.Status}");
+        }
+        string link = LinkFor(token);
+        return new InviteLink { Link = link, QrPng = QrCodes.PngDataUri(link), ExpiresAt = expires };
+    }
+
+    private string LinkFor(string token) =>
+        (config["App:FrontendUrl"] ?? "http://localhost:3000").TrimEnd('/') + "/invites/" + token;
 
     public async Task<List<InviteRecord>> ListForGroupAsync(long groupId)
     {

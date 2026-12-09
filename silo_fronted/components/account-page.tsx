@@ -4,6 +4,7 @@ import { UserIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { useSession } from "@/components/session-provider"
+import { TwoFactorCard } from "@/components/two-factor-card"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -12,7 +13,7 @@ import { authApi, roleLabel } from "@/lib/api"
 import { formatDateTime } from "@/lib/format"
 import { toastError } from "@/lib/toast"
 
-/** The user's name and password. */
+/** The user's name, password and two-factor login. */
 export function AccountPage() {
   const session = useSession()
   const u = session.user
@@ -114,6 +115,7 @@ export function AccountPage() {
             ))}
         </CardContent>
       </Card>
+      <TwoFactorCard />
     </div>
   )
 }

@@ -11,6 +11,7 @@ import {
   LogOutIcon,
   MailIcon,
   PencilIcon,
+  QrCodeIcon,
   Trash2Icon,
   UndoIcon,
   UserMinusIcon,
@@ -24,6 +25,7 @@ import { ErrorCard } from "@/components/container-list"
 import { GroupStatusBadge } from "@/components/groups/group-status-badge"
 import { GroupStatusNotice } from "@/components/groups/group-notice"
 import { useSession } from "@/components/session-provider"
+import { QrShare } from "@/components/qr-share"
 import { SimpleSelect } from "@/components/simple-select"
 import {
   AlertDialog,
@@ -41,6 +43,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -386,6 +389,8 @@ function InvitesCard({
 }) {
   const [role, setRole] = useState("supervisor")
   const [busy, setBusy] = useState(false)
+  // The link + QR code to show: right after inviting, or a new one for a pending invite.
+  const [share, setShare] = useState<{ email: string; link: string; qrPng: string; note: string } | null>(null)
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -394,14 +399,14 @@ function InvitesCard({
     setBusy(true)
     try {
       const r = await groupsApi.invite(group.id, email, role)
-      if (r.emailSent) {
-        toast.success(`Invitation sent to ${r.invite.email}`)
-      } else {
-        toast.warning(`Invitation created for ${r.invite.email}, but the email failed`, {
-          description: `They will still see it under Notifications when they log in. ${r.emailError ?? ""}`,
-          duration: 12000,
-        })
-      }
+      setShare({
+        email: r.invite.email,
+        link: r.link,
+        qrPng: r.qrPng,
+        note: r.emailSent
+          ? "The email is on its way. You can also share this link or QR code."
+          : `The email couldn't be sent (${r.emailError ?? "unknown error"}). Share this link or QR code instead; the invitation also shows under their Notifications.`,
+      })
       form.reset()
       onChanged()
     } catch (err) {
@@ -416,8 +421,9 @@ function InvitesCard({
       <CardHeader>
         <CardTitle>Invitations</CardTitle>
         <CardDescription>
-          The person gets an email with a link, and sees the invitation under Notifications. Only
-          an account with that email address can accept it. Links expire after 7 days.
+          The person gets an email with a link, and sees the invitation under Notifications. You
+          also get the link and a QR code to share another way. Only an account with that email
+          address can accept it. Links expire after 7 days.
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
@@ -458,6 +464,29 @@ function InvitesCard({
                     {i.invitedByName && ` by ${i.invitedByName}`}
                   </TableCell>
                   <TableCell className="text-right">
+                    {(i.status === "pending" || i.status === "expired") && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="Makes a new link (the previous one stops working), valid 7 days"
+                        onClick={async () => {
+                          try {
+                            const l = await groupsApi.renewInviteLink(group.id, i.id)
+                            setShare({
+                              email: i.email,
+                              link: l.link,
+                              qrPng: l.qrPng,
+                              note: "A new link, valid 7 days. The previous link no longer works.",
+                            })
+                            onChanged()
+                          } catch (err) {
+                            toastError("New link", err)
+                          }
+                        }}
+                      >
+                        <QrCodeIcon /> Link / QR
+                      </Button>
+                    )}
                     {i.status === "pending" && (
                       <Button
                         size="sm"
@@ -482,6 +511,20 @@ function InvitesCard({
           </Table>
         )}
       </CardContent>
+      <Dialog open={share !== null} onOpenChange={(open) => !open && setShare(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Invitation for {share?.email}</DialogTitle>
+            <DialogDescription>
+              {share?.note} Only an account with this email address can accept it: they log in or
+              sign up, then accept.
+            </DialogDescription>
+          </DialogHeader>
+          {share && (
+            <QrShare qrPng={share.qrPng} link={share.link} fileName={`silo-invite-${group.name.replace(/[^\w-]+/g, "-")}.png`} />
+          )}
+        </DialogContent>
+      </Dialog>
     </Card>
   )
 }

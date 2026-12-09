@@ -27,6 +27,10 @@ public class AdminController(AdminService admin, GroupService groups) : Controll
         return NoContent();
     }
 
+    /// <summary>Turns off the user's two-factor login (they lost their phone and recovery codes).</summary>
+    [HttpDelete("users/{id:long}/2fa")]
+    public Task<AdminUserView> ResetTwoFactor(long id) => admin.ResetTwoFactorAsync(id);
+
     /// <summary>Every group; status=pending lists the ones waiting for approval.</summary>
     [HttpGet("groups")]
     public Task<List<GroupView>> Groups([FromQuery] string? status) => groups.AdminListAsync(status);

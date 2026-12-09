@@ -5,8 +5,19 @@ using Silo.Api.Services.Auth;
 namespace Silo.Api.Services;
 
 /// <summary>Site administration of users. Groups are in GroupService (Admin* methods).</summary>
-public class AdminService(CurrentUser me, IUserDao users, IGroupDao groups, ILogger<AdminService> logger)
+public class AdminService(CurrentUser me, IUserDao users, IGroupDao groups, TwoFactorService twoFactor, ILogger<AdminService> logger)
 {
+    /// <summary>Turns off a user's two-factor login (lost phone and recovery codes). They log in with the password alone.</summary>
+    public async Task<AdminUserView> ResetTwoFactorAsync(long id)
+    {
+        RequireAdmin();
+        UserRecord user = await users.GetByIdAsync(id) ?? throw new NotFoundException($"user {id} not found");
+        if (!await twoFactor.ResetAsync(id)) throw new ConflictException($"{user.Email} doesn't use two-factor login");
+        user.TwoFactorEnabled = false;
+        logger.LogInformation("admin {Admin} reset the two-factor login of user {Id}", me.Id, id);
+        return new AdminUserView { User = user, Groups = (await groups.GetAllMembershipsAsync()).GetValueOrDefault(id) ?? [] };
+    }
+
     public async Task<List<AdminUserView>> UsersAsync()
     {
         RequireAdmin();

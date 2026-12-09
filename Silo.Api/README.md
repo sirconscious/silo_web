@@ -23,7 +23,8 @@ Silo.Api/
 │   ├── ContainerService.cs        joins the engine and the DAOs; one action at a time (lock)
 │   ├── GroupService.cs / InviteService.cs / AdminService.cs
 │   ├── Quotas.cs                  per-group limits, checked on create and on limits changes
-│   ├── Auth/                      AuthService, TokenService (JWT cookie), AccessService
+│   ├── QrCodes.cs                 QR codes as PNG (QRCoder): invite links, authenticator setup
+│   ├── Auth/                      AuthService, TokenService (JWT cookie), TwoFactorService (TOTP), AccessService
 │   │                              (who may do what in which group), GroupRoles (the roles)
 │   ├── Email/                     IEmailSender: ResendEmailSender, LogEmailSender; templates
 │   ├── ReportService.cs           gathers the PDF report's data (usage, processes, packages, events)
@@ -91,6 +92,10 @@ it with the env var `ConnectionStrings__Silo`.
 - `group_invites`: group_id, email, role, token_hash (SHA-256 of the link's
   token; the token itself is never stored), status, expires_at (7 days).
 - `app_settings`: the generated JWT signing key.
+- `user_totp`: two-factor secret (encrypted), pending secret during setup,
+  enabled, last used time step. `user_recovery_codes`: SHA-256 hashes, used_at.
+- `data_protection_keys`: ASP.NET Data Protection's keys (they encrypt the
+  two-factor secrets).
 
 The status in the DB is checked against the system (the cgroup's process list)
 on every read, so after a reboot or a crash it becomes `stopped` by itself and
@@ -341,6 +346,42 @@ Per group: `maxContainers`, and per container `maxMemory`, `maxCpuPercent`,
   Without a key, emails are written to the API's log instead.
 - If sending fails, the invite is still created (the response says
   `emailSent: false` and why); the person still sees it under Notifications.
+- The response also has the `link` and a QR code of it (`qrPng`, a PNG data
+  URI made with QRCoder), so the owner can share it another way (chat, a
+  phone scanning the screen). `POST /api/groups/{id}/invites/{inviteId}/link`
+  makes a new link + QR for a pending invite, valid 7 more days. The token is
+  only stored hashed, so the previous link can't be shown again and stops
+  working.
+
+### Two-factor login (TOTP)
+
+Optional, per user, from the Account page. Works with any authenticator app
+(Google Authenticator, Authy, Microsoft Authenticator, 1Password...): RFC 6238,
+6 digits, 30 seconds, SHA-1, issuer `Silo` (Otp.NET).
+
+- `POST /api/auth/2fa/setup` makes a random 160-bit secret and returns it as an
+  `otpauth://` URI, a QR code (`qrPng`) and text. It is kept as *pending*:
+  nothing changes until `POST /api/auth/2fa/enable` `{ code }` gets a right
+  code, so a bad scan can't lock anyone out. Enabling returns 10 one-time
+  recovery codes (shown once, stored as SHA-256 hashes) and logs out the
+  other sessions.
+- Login: `POST /api/auth/login` with the right password answers
+  `{ twoFactorRequired: true }` and sets a 5-minute `silo_2fa` cookie (a JWT
+  with another audience, so it can't be used as a login), not the login
+  cookie. Then `POST /api/auth/login/2fa` `{ code }` or `{ recoveryCode }` sets
+  the login cookie. Both steps are rate limited.
+- A code is accepted once (the last used 30 s step is kept), with one step of
+  clock drift either way. A recovery code works once.
+- `GET /api/auth/2fa` (on/off, recovery codes left),
+  `POST /api/auth/2fa/disable` and `POST /api/auth/2fa/recovery-codes` (new
+  codes; the old ones stop working) both need `{ code }` or `{ recoveryCode }`.
+- Lost phone and recovery codes: an admin turns it off with
+  `DELETE /api/admin/users/{id}/2fa` (Users page, "Reset 2FA").
+- The secrets are encrypted with ASP.NET Data Protection. Its key ring is kept
+  in the `data_protection_keys` table, so it is the same whether the API runs
+  as root or not and survives restarts. The keys themselves aren't encrypted
+  at rest (the API logs a warning about it at startup): whoever can read the
+  database can decrypt the secrets, as with the JWT key in `app_settings`.
 
 ### Admin endpoints
 
@@ -349,6 +390,7 @@ Per group: `maxContainers`, and per container `maxMemory`, `maxCpuPercent`,
 | GET | `/api/admin/users` | |
 | PATCH | `/api/admin/users/{id}` | `{ role?, disabled?, name? }` |
 | DELETE | `/api/admin/users/{id}` | (refused while they own a group) |
+| DELETE | `/api/admin/users/{id}/2fa` | turns off their two-factor login |
 | GET | `/api/admin/groups?status=pending` | |
 | POST | `/api/admin/groups/{id}/status` | `{ status: active/rejected/suspended, reason? }` |
 | PATCH | `/api/admin/groups/{id}/quota` | `{ maxContainers, maxMemory, maxCpuPercent, maxPids }` |
