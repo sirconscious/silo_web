@@ -4,3 +4,8 @@ obj/
 publish/
 *.user
 .idea/
+
+# Secrets: never commit .env files (the .env.example templates are fine)
+.env
+.env.*
+!.env.example
