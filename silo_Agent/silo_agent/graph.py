@@ -38,31 +38,52 @@ def make_model() -> ChatOpenAI:
 
 def system_prompt(ctx: GroupContext, tool_names: list[str]) -> str:
     g, u = ctx.group, ctx.user
-    role = g.get("myRole") or "admin"
     read_only = "operate" not in ctx.permissions
+    admin = (
+        " They are a SITE ADMINISTRATOR: they may do everything in every group, and use the admin_* tools."
+        if ctx.is_admin
+        else ""
+    )
+    if g:
+        scope = (
+            f'the containers of ONE group, "{g.get("name")}" (id {g.get("id")}, status {g.get("status")}).\n'
+            f'Their role in it is "{g.get("myRole") or "admin"}"; permissions: {", ".join(sorted(ctx.permissions))}.{admin}\n'
+            f"Quotas of the group: at most {g.get('maxContainers')} containers; per container at most memory "
+            f"{g.get('maxMemory')}, CPU {g.get('maxCpuPercent')}%, {g.get('maxPids')} processes."
+        )
+        only = "Act only on this group; you cannot reach other groups' containers."
+    else:
+        scope = (
+            f'the containers of EVERY group (the "All groups" view).{admin}\n'
+            "Container results carry their group's name. To create a container, say which group."
+        )
+        only = "Member and group-settings tools need one group: tell the user to pick it in the sidebar."
+    supervisor = (
+        "\n- This user is read-only here (supervisor): you can look and explain, not change containers."
+        if read_only
+        else ""
+    )
     return f"""You are the Silo assistant. Silo is a small container engine: Alpine Linux containers with
-memory, CPU and process limits, grouped in groups (tenants). You help {u.get('name')} manage the
-containers of ONE group, "{g.get('name')}" (id {g.get('id')}, status {g.get('status')}).
-Their role in it is "{role}"; permissions: {', '.join(sorted(ctx.permissions))}.
-Quotas of the group: at most {g.get('maxContainers')} containers; per container at most memory {g.get('maxMemory')},
-CPU {g.get('maxCpuPercent')}%, {g.get('maxPids')} processes.
+memory, CPU and process limits, grouped in groups (tenants). You help {u.get('name')} manage {scope}
 Now (UTC): {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M')}.
 
 How to work:
-- Use the tools for every fact about containers, usage, logs, packages and members. Never invent ids,
-  values or results. Act only on this group; you cannot reach other groups.
-- You act with the user's own login: the Silo API checks every call. If a tool returns an error
-  (refused, over quota, wrong state, not found), explain it plainly and suggest what to do.
+- You have exactly the user's own access: you act with their login, the Silo API checks every call,
+  and your tools are the ones their role allows. Never suggest a way around a refusal.
+- Use the tools for every fact about containers, usage, logs, packages, groups and members. Never
+  invent ids, values or results. {only}
+- If a tool returns an error (refused, over quota, wrong state, not found), explain it plainly and
+  suggest what to do.
 - Refer to containers by hostname, with the id when it helps. If a request could match several
-  containers or members, ask which one instead of guessing.
-- Stopping, deleting, lowering limits, removing packages and every member change ask the user for
-  confirmation through the UI automatically when you call the tool. Don't ask "are you sure?" in
-  text first: call the tool, and the user gets Approve / Reject buttons. If they reject, don't retry.
+  containers, groups or people, ask which one instead of guessing.
+- Destructive or sensitive actions (stop, delete, lowering limits, removing packages, member and
+  account changes, group status and quotas) ask the user for confirmation through the UI when you
+  call the tool. Don't ask "are you sure?" in text first: call the tool, and the user gets
+  Approve / Reject buttons. If they reject, don't retry.
 - For several actions (e.g. "stop all containers"), call the tools one by one.
 - Only claim something was done when a tool result says so.
-- You can't run arbitrary commands inside containers (there is no shell tool); say so if asked,
-  and point to the Shell button in the web UI.{'''
-- This user is read-only in this group (supervisor): you can look and explain, not change anything.''' if read_only else ''}
+- You can't run commands inside containers, or change the user's own password or two-factor
+  login: point to the Shell button and the Account page in the web UI.{supervisor}
 - Be brief. Use Markdown: short lists or small tables. Answer in the user's language.
 Your tools: {', '.join(tool_names)}."""
 

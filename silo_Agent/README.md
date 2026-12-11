@@ -24,22 +24,32 @@ browser (Assistant page) ──cookie──▶ silo_Agent :5015 ──same cooki
   The agent has no credentials of its own, so it can never do more than the
   user could in the UI: same groups, same role, same quotas. The API checks
   every call again.
-- **One group at a time.** The page uses the group chosen in the sidebar. The
-  tools are built per request for that group only: a container is looked up
-  in the group's own list, so another group's container can't be reached
-  even by id.
-- **Tools follow the role** (`Services/Auth/GroupRoles.cs`):
+- **The same scope as the UI.** The page uses the group chosen in the
+  sidebar. The tools are built per request for that group only: a container
+  is looked up in the group's own list, so another group's container can't be
+  reached even by id. Site admins also get the **All groups** view (every
+  group's containers, as in the UI); for anyone else it is refused (403).
+- **The same permissions as the user.** The tools given to the model are
+  the user's permissions in that group (`Services/Auth/GroupRoles.cs`), as
+  the API reports them, plus their site role:
 
-  | Role | Tools |
+  | User | Tools |
   | --- | --- |
-  | Supervisor | read-only: group info, containers, usage, events, logs search, packages list/search, PDF report link |
-  | Co-owner | + create, start, stop, delete, limits, install / remove packages |
-  | Owner | + members and invites: list, invite, revoke, change role (incl. transfer ownership), kick, block, unblock |
+  | Everyone | their account: my groups, my invitations (accept / decline), create a group |
+  | Supervisor | + read-only: group info, containers, usage, events, logs search, packages list/search, PDF report link; leave the group |
+  | Co-owner | + create, start, stop, delete, limits, install / remove packages; leave the group |
+  | Owner | + members and invites (list, invite, revoke, change role incl. transfer ownership, kick, block, unblock), rename / delete the group |
+  | Site admin | everything above in every group, the All groups view, and administration: users (role, disable, delete, reset two-factor), group approval / rejection / suspension, quotas, adding a member without an invite |
 
-  A site admin gets the owner's tools in any group they pick.
+  A tool the role doesn't allow isn't given to the model at all, and if one
+  were, the API would still refuse it (tested by forcing every tool on a
+  supervisor and a co-owner: 403 for each). Not offered on purpose: the
+  user's own password and two-factor settings, and running commands in a
+  container (the shell).
 - **Confirmations.** Stop, delete, lowering a limit, removing a package,
-  inviting someone (it sends an email), revoking an invite and every member
-  change pause the run with a LangGraph `interrupt()`. The page shows the
+  inviting someone (it sends an email), revoking an invite, every member
+  change, answering an invitation, leaving or deleting a group, and every
+  admin change (accounts, group status, quotas) pause the run with a LangGraph `interrupt()`. The page shows the
   action with **Approve** / **Reject**; nothing happens until the user
   approves. Creating, starting, raising limits and installing packages run
   directly.
@@ -48,7 +58,7 @@ browser (Assistant page) ──cookie──▶ silo_Agent :5015 ──same cooki
   shows the exact command, and runs it through the existing web shell
   endpoint with a timeout and an output limit.
 - **Memory.** Each conversation is a LangGraph thread
-  `u<userId>:g<groupId>:<conversation>`, saved by the Postgres checkpointer in
+  `u<userId>:g<groupId or all>:<conversation>`, saved by the Postgres checkpointer in
   its own schema (`agent`) of the API's database. The user and group come
   from the API, not from the browser, so nobody can open someone else's
   thread. The login cookie is never stored (it lives only in the request's
@@ -79,7 +89,7 @@ silo_Agent/
 | Method | Path | |
 | --- | --- | --- |
 | GET | `/api/agent/status` | model name, whether the key is set and the model is available |
-| GET | `/api/agent/session?groupId=` | the user's role in the group and the tools they get |
+| GET | `/api/agent/session?groupId=` | the user's role in the group and the tools they get (no `groupId`: All groups, admins only) |
 | GET | `/api/agent/history?groupId=&conversation=` | the conversation and a pending confirmation |
 | POST | `/api/agent/chat` | `{ groupId, conversation, message }` or `{ groupId, conversation, resume: { id, approved } }` → SSE |
 | DELETE | `/api/agent/history?groupId=&conversation=` | forgets the conversation |

@@ -137,19 +137,29 @@ async def csrf_guard(request: Request, call_next):
 # --- request context ---------------------------------------------------------
 
 
-async def load_context(request: Request, group_id: int) -> tuple[SiloClient, GroupContext]:
+ALL_PERMISSIONS = {"view", "operate", "shell", "manageMembers", "manageGroup"}
+
+
+async def load_context(request: Request, group_id: int | None) -> tuple[SiloClient, GroupContext]:
+    """Who is asking and what they may do, as the Silo API says. group_id None = every group (admins)."""
     token = request.cookies.get(AUTH_COOKIE)
     if not token:
         raise HTTPException(401, "Not logged in")
     api = SiloClient(settings.silo_api_url, token, state.http)
     try:
         user = await api.get("/api/auth/me")
-        group = await api.get(f"/api/groups/{group_id}")
+        group = await api.get(f"/api/groups/{group_id}") if group_id is not None else None
     except SiloApiError as e:
         if e.status in (401, 403, 404):
             raise HTTPException(e.status, e.title if e.status != 404 else "No such group") from e
         raise HTTPException(502, f"Silo API: {e}") from e
-    permissions = set(group.get("permissions") or [])
+    if group is None:
+        # The "All groups" view exists only for site admins, as in the UI and the API.
+        if user.get("role") != "admin":
+            raise HTTPException(403, "Pick a group: only site administrators can use the all-groups view")
+        permissions = set(ALL_PERMISSIONS)
+    else:
+        permissions = set(group.get("permissions") or [])
     if "view" not in permissions:
         raise HTTPException(403, "You can't see this group's containers")
     return api, GroupContext(user=user, group=group, permissions=permissions, public_api_url=settings.silo_public_api_url)
@@ -159,7 +169,7 @@ def thread_id(ctx: GroupContext, conversation: str) -> str:
     if not CONVERSATION_RE.match(conversation):
         raise HTTPException(400, "Bad conversation id")
     # The user and group come from the API, not the browser: nobody can read another's thread.
-    return f"u{ctx.user['id']}:g{ctx.group_id}:{conversation}"
+    return f"u{ctx.user['id']}:g{ctx.group_id if ctx.group_id is not None else 'all'}:{conversation}"
 
 
 def reading_graph():
@@ -234,12 +244,17 @@ async def recheck():
 
 
 @app.get("/api/agent/session")
-async def session(request: Request, groupId: int = Query(...)):
+async def session(request: Request, groupId: int | None = Query(None)):
     api, ctx = await load_context(request, groupId)
     tools = build_tools(api, ctx)
     return {
         "user": {"id": ctx.user["id"], "name": ctx.user["name"]},
-        "group": {"id": ctx.group_id, "name": ctx.group["name"], "status": ctx.group["status"], "role": ctx.group.get("myRole")},
+        "group": (
+            {"id": ctx.group_id, "name": ctx.group["name"], "status": ctx.group["status"], "role": ctx.group.get("myRole")}
+            if ctx.group
+            else {"id": None, "name": "All groups", "status": "active", "role": "admin"}
+        ),
+        "siteRole": ctx.user.get("role"),
         "permissions": sorted(ctx.permissions),
         "readOnly": "operate" not in ctx.permissions,
         "tools": [t.name for t in tools],
@@ -248,7 +263,7 @@ async def session(request: Request, groupId: int = Query(...)):
 
 
 @app.get("/api/agent/history")
-async def history(request: Request, groupId: int = Query(...), conversation: str = Query(...)):
+async def history(request: Request, conversation: str = Query(...), groupId: int | None = Query(None)):
     _, ctx = await load_context(request, groupId)
     config = {"configurable": {"thread_id": thread_id(ctx, conversation)}}
     snap = await reading_graph().aget_state(config)
@@ -259,7 +274,7 @@ async def history(request: Request, groupId: int = Query(...), conversation: str
 
 
 @app.delete("/api/agent/history")
-async def forget(request: Request, groupId: int = Query(...), conversation: str = Query(...)):
+async def forget(request: Request, conversation: str = Query(...), groupId: int | None = Query(None)):
     _, ctx = await load_context(request, groupId)
     tid = thread_id(ctx, conversation)
     if state.locks.get(tid) and state.locks[tid].locked():
@@ -274,7 +289,7 @@ class Resume(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    groupId: int
+    groupId: int | None = None  # None: every group (site admins)
     conversation: str
     message: str | None = None
     resume: Resume | None = None

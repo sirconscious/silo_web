@@ -43,18 +43,22 @@ const SUGGESTIONS = [
 
 /** The Assistant page: chat with the agent about the current group's containers. */
 export function AssistantPage() {
-  const { groupId, group, scope } = useSession()
-  if (scope === "all" || groupId === undefined || !group) {
+  const { groupId, group, scope, isAdmin } = useSession()
+  // Site admins also get the "All groups" view, like the rest of the UI.
+  if (scope === "all" && isAdmin) return <Chat key="all" groupId={undefined} />
+  if (groupId === undefined || !group) {
     return (
       <Notice title="Pick a group">
-        The assistant works inside one group. Choose a group in the switcher at the top of the sidebar.
+        The assistant works inside a group. Create or join one, or choose it in the switcher at the top of the
+        sidebar.
       </Notice>
     )
   }
   return <Chat key={groupId} groupId={groupId} />
 }
 
-function Chat({ groupId }: { groupId: number }) {
+/** groupId undefined: every group (site admins). */
+function Chat({ groupId }: { groupId: number | undefined }) {
   const [session, setSession] = useState<AgentSession | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [conversation, setConversation] = useState<string | null>(null)
@@ -124,7 +128,7 @@ function Chat({ groupId }: { groupId: number }) {
     setBusy(true)
     setError(null)
     try {
-      await agentApi.chat({ groupId, conversation, ...body }, onEvent)
+      await agentApi.chat({ groupId: groupId ?? null, conversation, ...body }, onEvent)
     } catch (e) {
       setError(describe(e))
     } finally {
@@ -184,6 +188,7 @@ function Chat({ groupId }: { groupId: number }) {
         <h1 className="text-xl font-semibold">Assistant</h1>
         <Badge variant="outline">{session.group.name}</Badge>
         {session.readOnly && <Badge variant="secondary">read-only</Badge>}
+        {session.siteRole === "admin" && <Badge variant="secondary">site admin</Badge>}
         <span className="text-xs text-muted-foreground">{session.model.model}</span>
         <Button variant="outline" size="sm" className="ml-auto" onClick={newConversation} disabled={busy}>
           <SquarePenIcon /> New conversation
@@ -342,7 +347,10 @@ function ConfirmCard({ confirmation, onAnswer }: { confirmation: Confirmation; o
         <CardDescription>{confirmation.summary}</CardDescription>
       </CardHeader>
       <CardContent className="flex gap-2">
-        <Button variant={/delete|kick|block/.test(confirmation.action) ? "destructive" : "default"} onClick={() => onAnswer(true)}>
+        <Button
+          variant={/delete|kick|block|leave/.test(confirmation.action) ? "destructive" : "default"}
+          onClick={() => onAnswer(true)}
+        >
           <CheckIcon /> Approve
         </Button>
         <Button variant="outline" onClick={() => onAnswer(false)}>

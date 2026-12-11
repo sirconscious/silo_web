@@ -15,7 +15,9 @@ export interface ModelStatus {
 
 export interface AgentSession {
   user: { id: number; name: string }
-  group: { id: number; name: string; status: string; role: string }
+  /** id null: every group (the "All groups" view of site admins). */
+  group: { id: number | null; name: string; status: string; role: string }
+  siteRole: "user" | "admin"
   permissions: string[]
   readOnly: boolean
   tools: string[]
@@ -84,14 +86,20 @@ async function agentFetch(path: string, init?: RequestInit): Promise<Response> {
   return res
 }
 
-const q = (groupId: number, conversation?: string) =>
-  `?groupId=${groupId}${conversation ? `&conversation=${encodeURIComponent(conversation)}` : ""}`
+/** groupId undefined: every group (site admins). */
+const q = (groupId: number | undefined, conversation?: string) => {
+  const p = new URLSearchParams()
+  if (groupId !== undefined) p.set("groupId", String(groupId))
+  if (conversation) p.set("conversation", conversation)
+  const s = p.toString()
+  return s ? `?${s}` : ""
+}
 
 export const agentApi = {
-  session: async (groupId: number) => (await agentFetch(`/api/agent/session${q(groupId)}`)).json() as Promise<AgentSession>,
-  history: async (groupId: number, conversation: string) =>
+  session: async (groupId: number | undefined) => (await agentFetch(`/api/agent/session${q(groupId)}`)).json() as Promise<AgentSession>,
+  history: async (groupId: number | undefined, conversation: string) =>
     (await agentFetch(`/api/agent/history${q(groupId, conversation)}`)).json() as Promise<History>,
-  forget: async (groupId: number, conversation: string) => {
+  forget: async (groupId: number | undefined, conversation: string) => {
     await agentFetch(`/api/agent/history${q(groupId, conversation)}`, { method: "DELETE" })
   },
   /**
@@ -99,7 +107,7 @@ export const agentApi = {
    * streamed event until the agent is done. Resolves when the stream ends.
    */
   chat: async (
-    body: { groupId: number; conversation: string } & (
+    body: { groupId: number | null; conversation: string } & (
       | { message: string }
       | { resume: { id: string; approved: boolean } }
     ),
@@ -130,8 +138,8 @@ export const agentApi = {
 }
 
 /** The conversation of this browser for a group (kept in localStorage). */
-export function conversationId(groupId: number, renew = false): string {
-  const key = `silo.assistant.${groupId}`
+export function conversationId(groupId: number | undefined, renew = false): string {
+  const key = `silo.assistant.${groupId ?? "all"}`
   let id = renew ? null : localStorage.getItem(key)
   if (!id) {
     id = crypto.randomUUID().replace(/-/g, "")
@@ -168,4 +176,19 @@ export const toolLabels: Record<string, string> = {
   kick_member: "Remove a member",
   block_member: "Block a member",
   unblock_member: "Unblock a member",
+  update_group: "Edit the group",
+  delete_group: "Delete the group",
+  my_groups: "My groups",
+  my_invites: "My invitations",
+  answer_invite: "Answer an invitation",
+  create_group: "Create a group",
+  leave_group: "Leave the group",
+  admin_list_users: "Users (admin)",
+  admin_update_user: "Change an account (admin)",
+  admin_delete_user: "Delete an account (admin)",
+  admin_reset_two_factor: "Reset two-factor (admin)",
+  admin_list_groups: "All groups (admin)",
+  admin_set_group_status: "Group status (admin)",
+  admin_set_quota: "Group quotas (admin)",
+  admin_add_member: "Add a member (admin)",
 }
