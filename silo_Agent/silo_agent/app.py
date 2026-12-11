@@ -397,7 +397,12 @@ async def run_graph(graph, graph_input: Any, config: dict, queue: asyncio.Queue,
         emit("error", {"message": "The agent was stopped."})
         raise
     except Exception as e:  # noqa: BLE001 - every failure goes to the user
-        log.exception("run failed")
+        from openai import OpenAIError
+
+        if isinstance(e, OpenAIError):
+            log.warning("run failed: %s", describe_error(e))
+        else:
+            log.exception("run failed")
         emit("error", {"message": describe_error(e)})
     finally:
         lock.release()

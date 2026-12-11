@@ -21,6 +21,10 @@ class Settings:
     openai_model: str = field(default_factory=lambda: os.getenv("OPENAI_MODEL", "gpt-5.6-luna"))
     # Optional: "minimal" / "low" / "medium" / "high" for reasoning models. Empty = the model's default.
     reasoning_effort: str = field(default_factory=lambda: os.getenv("OPENAI_REASONING_EFFORT", "").strip())
+    # The Responses API (/v1/responses); false = /v1/chat/completions.
+    use_responses_api: bool = field(
+        default_factory=lambda: os.getenv("OPENAI_USE_RESPONSES_API", "true").strip().lower() not in ("0", "false", "no")
+    )
     silo_api_url: str = field(
         default_factory=lambda: os.getenv("SILO_API_URL", "http://localhost:5014").rstrip("/")
     )
