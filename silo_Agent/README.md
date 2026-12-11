@@ -113,7 +113,8 @@ silo_Agent/
    `NEXT_PUBLIC_SILO_AGENT_URL` in `silo_fronted/.env.local`.
 
 Settings (`.env` or environment): `OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`
-(optional), `SILO_API_URL`, `SILO_PUBLIC_API_URL` (report links for the
+(optional), `OPENAI_USE_RESPONSES_API` (default `true`: `gpt-5.6-luna` refuses tools
+with reasoning on `/v1/chat/completions`), `SILO_API_URL`, `SILO_PUBLIC_API_URL` (report links for the
 browser), `AGENT_DATABASE_URL`, `AGENT_DB_SCHEMA`, `AGENT_ORIGINS`,
 `AGENT_HOST`, `AGENT_PORT`, `AGENT_MAX_STEPS` (model + tool steps per message,
 default 30), `AGENT_MAX_MESSAGE_CHARS`.

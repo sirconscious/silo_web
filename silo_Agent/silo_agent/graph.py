@@ -24,7 +24,13 @@ from .tools import RECOVERABLE, GroupContext
 
 
 def make_model() -> ChatOpenAI:
-    kwargs: dict[str, Any] = {"model": settings.openai_model, "streaming": True, "max_retries": 2}
+    # The Responses API: gpt-5.6 models refuse function tools with reasoning on /v1/chat/completions.
+    kwargs: dict[str, Any] = {
+        "model": settings.openai_model,
+        "streaming": True,
+        "max_retries": 2,
+        "use_responses_api": settings.use_responses_api,
+    }
     if settings.reasoning_effort:
         kwargs["reasoning_effort"] = settings.reasoning_effort
     return ChatOpenAI(**kwargs)
