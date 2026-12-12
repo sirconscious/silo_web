@@ -33,13 +33,22 @@ from .silo_client import SiloApiError, SiloClient
 @dataclass
 class GroupContext:
     user: dict[str, Any]
-    group: dict[str, Any]
+    #: The current group; None = every group (site admins only, "All groups" in the UI).
+    group: dict[str, Any] | None
     permissions: set[str]
     public_api_url: str
 
     @property
-    def group_id(self) -> int:
-        return int(self.group["id"])
+    def group_id(self) -> int | None:
+        return int(self.group["id"]) if self.group else None
+
+    @property
+    def is_admin(self) -> bool:
+        return self.user.get("role") == "admin"
+
+    @property
+    def scope_name(self) -> str:
+        return self.group["name"] if self.group else "all groups"
 
 
 class ToolError(Exception):
@@ -98,15 +107,26 @@ def container_brief(c: dict[str, Any]) -> dict[str, Any]:
         "createdAt": c.get("createdAt"),
         "startedAt": c.get("startedAt"),
         "stoppedAt": c.get("stoppedAt"),
+        **({"group": c["groupName"]} if "groupName" in c else {}),
     }
 
 
 def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
-    gid = ctx.group_id
+    gid = ctx.group_id  # None: every group (admin)
     perms = ctx.permissions
 
     async def group_containers() -> list[dict[str, Any]]:
         return await api.get("/api/containers", groupId=gid)
+
+    async def resolve_group(group: str | int) -> dict[str, Any]:
+        """A group the user can see, by id or name (site admins: every group)."""
+        key = str(group).strip().lower()
+        groups = await api.get("/api/groups", all="true" if ctx.is_admin else None)
+        hits = [g for g in groups if str(g["id"]) == key or g["name"].lower() == key]
+        if len(hits) == 1:
+            return hits[0]
+        names = ", ".join(f"{g['name']} (id {g['id']}, {g['status']})" for g in groups) or "none"
+        raise ToolError(f"No single group '{group}'. Groups: {names}.")
 
     async def resolve(container: str) -> dict[str, Any]:
         """A container of this group by id, id prefix or hostname."""
@@ -128,30 +148,32 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
             if len(by_prefix) == 1:
                 return by_prefix[0]
         names = ", ".join(f"{c['hostname']} ({c['id']})" for c in items) or "none"
-        raise ToolError(f"No container '{key}' in this group. Its containers: {names}.")
+        raise ToolError(f"No container '{key}' in {ctx.scope_name}. Containers: {names}.")
 
     def cpath(c: dict[str, Any], suffix: str = "") -> str:
         return f"/api/containers/{quote(c['id'])}{suffix}"
 
     def label(c: dict[str, Any]) -> str:
-        return f"{c['hostname']} ({c['id']})"
+        where = f", group {c['groupName']}" if gid is None and c.get("groupName") else ""
+        return f"{c['hostname']} ({c['id']}{where})"
 
     tools: list[BaseTool] = []
 
     # --- read-only (every role) ---------------------------------------------
 
+    group_keys = (
+        "id", "name", "description", "status", "statusReason", "myRole", "permissions",
+        "maxContainers", "maxMemory", "maxCpuPercent", "maxPids", "containerCount", "memberCount", "ownerName",
+    )
+
     @tool
-    async def group_info() -> dict[str, Any]:
-        """The current group: name, status, the user's role and permissions, quotas, container and member counts."""
+    async def group_info() -> Any:
+        """The current group: name, status, the user's role and permissions, quotas, container and member counts.
+        In the "all groups" view: every group."""
+        if gid is None:
+            return [{k: g.get(k) for k in group_keys} for g in await api.get("/api/groups", all="true")]
         g = await api.get(f"/api/groups/{gid}")
-        return {
-            k: g.get(k)
-            for k in (
-                "id", "name", "description", "status", "statusReason", "myRole", "permissions",
-                "maxContainers", "maxMemory", "maxCpuPercent", "maxPids", "containerCount", "memberCount",
-                "ownerName",
-            )
-        }
+        return {k: g.get(k) for k in group_keys}
 
     @tool
     async def list_containers() -> list[dict[str, Any]]:
@@ -247,7 +269,9 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
         """Search the events of every container in the group, newest first.
         Optional filters: `text` (in the message or hostname), `event_type` (see list_event_types),
         `container` (hostname or id), `since` / `until` (ISO 8601 UTC timestamps, `until` exclusive)."""
-        params: dict[str, Any] = {"groupId": gid, "limit": max(1, min(limit, 100))}
+        params: dict[str, Any] = {"limit": max(1, min(limit, 100))}
+        if gid is not None:
+            params["groupId"] = gid
         if text:
             params["q"] = text
         if event_type:
@@ -297,9 +321,11 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
         if container:
             c = await resolve(container)
             return {"url": f"{ctx.public_api_url}{cpath(c, '/report.pdf')}", "title": f"Report of {c['hostname']}"}
+        if gid is None:
+            return {"url": f"{ctx.public_api_url}/api/report.pdf", "title": "Report of every container"}
         return {
             "url": f"{ctx.public_api_url}/api/report.pdf?{urlencode({'groupId': gid})}",
-            "title": f"Report of the group {ctx.group['name']}",
+            "title": f"Report of the group {ctx.scope_name}",
         }
 
     tools += [
@@ -317,11 +343,17 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
             memory: str | None = None,
             cpu_percent: int | None = None,
             max_pids: int | None = None,
+            group: str | None = None,
         ) -> dict[str, Any]:
             """Creates a container in the group (status `created`; it doesn't run until started).
             Defaults: hostname 'silo', memory '100M', cpu_percent 50, max_pids 20. Memory like '64M', '1G'.
-            The group's quotas apply."""
-            body: dict[str, Any] = {"groupId": gid}
+            The group's quotas apply. `group` (name or id) is only needed in the "all groups" view."""
+            target = gid
+            if target is None:
+                if not group:
+                    raise ToolError("In the all-groups view, say which group (name or id) to create it in.")
+                target = (await resolve_group(group))["id"]
+            body: dict[str, Any] = {"groupId": target}
             if hostname:
                 body["hostname"] = hostname
             if memory:
@@ -422,7 +454,7 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
 
     # --- members and invites (owner) ----------------------------------------
 
-    if "manageMembers" in perms:
+    if "manageMembers" in perms and gid is not None:
         g = f"/api/groups/{gid}"
 
         async def resolve_member(member: str) -> dict[str, Any]:
@@ -465,7 +497,7 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
             """Invites someone by email as 'coowner' or 'supervisor' (an email with a link is sent). Asks the user first."""
             if role not in ("coowner", "supervisor"):
                 raise ToolError("role must be 'coowner' or 'supervisor'.")
-            summary = f"Invite {email} to {ctx.group['name']} as {role} (an email is sent to them)"
+            summary = f"Invite {email} to {ctx.scope_name} as {role} (an email is sent to them)"
             if not confirm("invite_member", summary, {"email": email, "role": role}):
                 return rejected(summary)
             res = await api.post(f"{g}/invites", {"email": email, "role": role})
@@ -498,7 +530,7 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
             m = await resolve_member(member)
             summary = f"Change the role of {who(m)} to {role}"
             if role == "owner":
-                summary = f"Transfer the ownership of {ctx.group['name']} to {who(m)}: you become co-owner"
+                summary = f"Transfer the ownership of {ctx.scope_name} to {who(m)}: you become co-owner"
             if not confirm("change_member_role", summary, {"member": who(m), "role": role}):
                 return rejected(summary)
             await api.patch(f"{g}/members/{m['userId']}", {"role": role})
@@ -508,7 +540,7 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
         async def kick_member(member: str) -> str:
             """Removes a member from the group (they can be invited again). Asks the user first."""
             m = await resolve_member(member)
-            summary = f"Remove {who(m)} from {ctx.group['name']}"
+            summary = f"Remove {who(m)} from {ctx.scope_name}"
             if not confirm("kick_member", summary, {"member": who(m)}):
                 return rejected(summary)
             await api.delete(f"{g}/members/{m['userId']}")
@@ -534,6 +566,211 @@ def build_tools(api: SiloClient, ctx: GroupContext) -> list[BaseTool]:
         tools += [
             list_members, list_invites, invite_member, revoke_invite,
             change_member_role, kick_member, block_member, unblock_member,
+        ]
+
+    # --- the group's settings (owner, admin) -------------------------------
+
+    if "manageGroup" in perms and gid is not None:
+
+        @tool
+        async def update_group(name: str | None = None, description: str | None = None) -> dict[str, Any]:
+            """Renames the current group or changes its description."""
+            body = {k: v for k, v in {"name": name, "description": description}.items() if v is not None}
+            if not body:
+                raise ToolError("Give a new name or description.")
+            g = await api.patch(f"/api/groups/{gid}", body)
+            return {k: g.get(k) for k in ("id", "name", "description", "status")}
+
+        @tool
+        async def delete_group() -> str:
+            """Deletes the current group AND every container in it, for good. Asks the user first."""
+            cs = await group_containers()
+            summary = (
+                f"Delete the group {ctx.scope_name} and its {len(cs)} container(s) "
+                f"({', '.join(c['hostname'] for c in cs) or 'none'}) for good"
+            )
+            if not confirm("delete_group", summary, {"group": ctx.scope_name, "containers": len(cs)}):
+                return rejected(summary)
+            await api.delete(f"/api/groups/{gid}")
+            return f"Deleted the group {ctx.scope_name}."
+
+        tools += [update_group, delete_group]
+
+    # --- the user's own account (everyone) -----------------------------------
+
+    @tool
+    async def my_groups() -> list[dict[str, Any]]:
+        """The groups the user is in, with their role and each group's status."""
+        return [
+            {"id": g["id"], "name": g["name"], "status": g["status"], "myRole": g.get("myRole"), "containerCount": g.get("containerCount")}
+            for g in await api.get("/api/groups")
+        ]
+
+    @tool
+    async def my_invites() -> list[dict[str, Any]]:
+        """Invitations the user received and hasn't answered."""
+        return [
+            {"id": i["id"], "group": i["groupName"], "role": i["role"], "invitedBy": i.get("invitedByName"), "expiresAt": i["expiresAt"]}
+            for i in await api.get("/api/invites")
+        ]
+
+    @tool
+    async def answer_invite(invite_id: int, accept: bool) -> Any:
+        """Accepts or declines an invitation the user received. Asks the user first."""
+        inv = next((i for i in await api.get("/api/invites") if i["id"] == invite_id), None)
+        if inv is None:
+            raise ToolError(f"No pending invitation {invite_id}.")
+        summary = f"{'Accept' if accept else 'Decline'} the invitation to {inv['groupName']} as {inv['role']}"
+        if not confirm("answer_invite", summary, {"group": inv["groupName"], "role": inv["role"]}):
+            return rejected(summary)
+        res = await api.post(f"/api/invites/{invite_id}/{'accept' if accept else 'decline'}")
+        return {"group": res.get("groupName"), "status": res.get("status")}
+
+    @tool
+    async def create_group(name: str, description: str | None = None) -> dict[str, Any]:
+        """Creates a new group owned by the user. It stays pending until a site admin approves it."""
+        g = await api.post("/api/groups", {"name": name, "description": description or ""})
+        return {k: g.get(k) for k in ("id", "name", "status")}
+
+    tools += [my_groups, my_invites, answer_invite, create_group]
+
+    if gid is not None and ctx.group and ctx.group.get("myRole") in ("coowner", "supervisor"):
+
+        @tool
+        async def leave_group() -> str:
+            """The user leaves the current group (they lose access to it). Asks the user first."""
+            summary = f"Leave the group {ctx.scope_name}: you lose access to its containers"
+            if not confirm("leave_group", summary, {"group": ctx.scope_name}):
+                return rejected(summary)
+            await api.post(f"/api/groups/{gid}/leave")
+            return f"Left {ctx.scope_name}."
+
+        tools.append(leave_group)
+
+    # --- site administration (site admins only) -------------------------------
+
+    if ctx.is_admin:
+
+        async def resolve_user(user: str) -> dict[str, Any]:
+            key = str(user).strip().lower()
+            users = await api.get("/api/admin/users")
+            hits = [u["user"] for u in users if str(u["user"]["id"]) == key or u["user"]["email"].lower() == key or u["user"]["name"].lower() == key]
+            if len(hits) == 1:
+                return hits[0]
+            raise ToolError(f"No single user '{user}'" + (" (several match; use the email)." if hits else "."))
+
+        def person(u: dict[str, Any]) -> str:
+            return f"{u['name']} <{u['email']}>"
+
+        @tool
+        async def admin_list_users() -> list[dict[str, Any]]:
+            """Admin: every user account with site role, disabled flag, two-factor, last login and groups."""
+            return [
+                {
+                    "id": u["user"]["id"], "name": u["user"]["name"], "email": u["user"]["email"],
+                    "role": u["user"]["role"], "disabled": u["user"]["disabled"],
+                    "twoFactor": u["user"].get("twoFactorEnabled"), "lastLoginAt": u["user"].get("lastLoginAt"),
+                    "groups": [f"{m['groupName']} ({m['role']}{', blocked' if m.get('blocked') else ''})" for m in u.get("groups", [])],
+                }
+                for u in await api.get("/api/admin/users")
+            ]
+
+        @tool
+        async def admin_update_user(user: str, site_role: str | None = None, disabled: bool | None = None, name: str | None = None) -> Any:
+            """Admin: changes an account (by email, name or id): site_role 'user' or 'admin', disable / enable, rename.
+            Asks the user first."""
+            u = await resolve_user(user)
+            body = {k: v for k, v in {"role": site_role, "disabled": disabled, "name": name}.items() if v is not None}
+            if not body:
+                raise ToolError("Nothing to change.")
+            summary = f"Change the account of {person(u)}: " + ", ".join(f"{k} → {v}" for k, v in body.items())
+            if not confirm("admin_update_user", summary, {"user": person(u), **body}):
+                return rejected(summary)
+            r = await api.patch(f"/api/admin/users/{u['id']}", body)
+            return r.get("user", r)
+
+        @tool
+        async def admin_delete_user(user: str) -> str:
+            """Admin: deletes an account for good (refused while they own a group). Asks the user first."""
+            u = await resolve_user(user)
+            summary = f"Delete the account of {person(u)} for good"
+            if not confirm("admin_delete_user", summary, {"user": person(u)}):
+                return rejected(summary)
+            await api.delete(f"/api/admin/users/{u['id']}")
+            return f"Deleted {person(u)}."
+
+        @tool
+        async def admin_reset_two_factor(user: str) -> str:
+            """Admin: turns off someone's two-factor login (lost phone and recovery codes). Asks the user first."""
+            u = await resolve_user(user)
+            summary = f"Turn off the two-factor login of {person(u)}"
+            if not confirm("admin_reset_two_factor", summary, {"user": person(u)}):
+                return rejected(summary)
+            await api.delete(f"/api/admin/users/{u['id']}/2fa")
+            return f"Two-factor login turned off for {person(u)}."
+
+        @tool
+        async def admin_list_groups(status: str | None = None) -> list[dict[str, Any]]:
+            """Admin: every group, optionally only one status (pending, active, rejected, suspended)."""
+            return [
+                {k: g.get(k) for k in ("id", "name", "status", "statusReason", "ownerName", "ownerEmail", "containerCount", "memberCount", "maxContainers", "maxMemory", "maxCpuPercent", "maxPids")}
+                for g in await api.get("/api/admin/groups", status=status)
+            ]
+
+        @tool
+        async def admin_set_group_status(group: str, status: str, reason: str | None = None) -> Any:
+            """Admin: approve (status 'active'), reject, suspend or reactivate a group. Suspending or rejecting stops
+            its running containers. The owner gets an email. Asks the user first."""
+            if status not in ("active", "rejected", "suspended"):
+                raise ToolError("status must be 'active', 'rejected' or 'suspended'.")
+            g = await resolve_group(group)
+            summary = f"Set the group {g['name']} to {status}" + (f" ({reason})" if reason else "")
+            if status != "active":
+                summary += ": its running containers are stopped"
+            if not confirm("admin_set_group_status", summary, {"group": g["name"], "status": status}):
+                return rejected(summary)
+            r = await api.post(f"/api/admin/groups/{g['id']}/status", {"status": status, "reason": reason})
+            return {k: r.get(k) for k in ("id", "name", "status", "statusReason")}
+
+        @tool
+        async def admin_set_quota(
+            group: str,
+            max_containers: int | None = None,
+            max_memory: str | None = None,
+            max_cpu_percent: int | None = None,
+            max_pids: int | None = None,
+        ) -> Any:
+            """Admin: changes a group's quotas (existing containers keep their limits). Asks the user first."""
+            g = await resolve_group(group)
+            new = {
+                "maxContainers": g["maxContainers"] if max_containers is None else max_containers,
+                "maxMemory": g["maxMemory"] if max_memory is None else max_memory,
+                "maxCpuPercent": g["maxCpuPercent"] if max_cpu_percent is None else max_cpu_percent,
+                "maxPids": g["maxPids"] if max_pids is None else max_pids,
+            }
+            changes = [f"{k} {g[k]} → {v}" for k, v in new.items() if g[k] != v]
+            if not changes:
+                return "Nothing to change."
+            summary = f"Change the quotas of {g['name']}: " + ", ".join(changes)
+            if not confirm("admin_set_quota", summary, {"group": g["name"], "changes": changes}):
+                return rejected(summary)
+            r = await api.patch(f"/api/admin/groups/{g['id']}/quota", new)
+            return {k: r.get(k) for k in ("name", "maxContainers", "maxMemory", "maxCpuPercent", "maxPids")}
+
+        @tool
+        async def admin_add_member(group: str, email: str, role: str) -> Any:
+            """Admin: puts an existing account straight into a group (no invite) as 'owner', 'coowner' or
+            'supervisor', or changes their role there. Asks the user first."""
+            g = await resolve_group(group)
+            summary = f"Add {email} to {g['name']} as {role} (no invitation)"
+            if not confirm("admin_add_member", summary, {"group": g["name"], "email": email, "role": role}):
+                return rejected(summary)
+            members = await api.post(f"/api/admin/groups/{g['id']}/members", {"email": email, "role": role})
+            return [{"name": m["name"], "email": m["email"], "role": m["role"]} for m in members]
+
+        tools += [
+            admin_list_users, admin_update_user, admin_delete_user, admin_reset_two_factor,
+            admin_list_groups, admin_set_group_status, admin_set_quota, admin_add_member,
         ]
 
     for t in tools:
