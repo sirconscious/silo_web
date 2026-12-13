@@ -47,5 +47,24 @@ class Settings:
     max_steps: int = field(default_factory=lambda: int(os.getenv("AGENT_MAX_STEPS", "30")))
     max_message_chars: int = field(default_factory=lambda: int(os.getenv("AGENT_MAX_MESSAGE_CHARS", "4000")))
 
+    # Voice (the Assistant page's mic button). Speech to text: gpt-transcribe detects the language.
+    voice_enabled: bool = field(
+        default_factory=lambda: os.getenv("AGENT_VOICE", "true").strip().lower() not in ("0", "false", "no")
+    )
+    stt_model: str = field(default_factory=lambda: os.getenv("OPENAI_STT_MODEL", "gpt-transcribe"))
+    # Text to speech. gpt-realtime-* models go through the Realtime API (the Speech API's
+    # gpt-4o-mini-tts / tts-1 shut down on 2027-01-06); other names use /v1/audio/speech.
+    tts_model: str = field(default_factory=lambda: os.getenv("OPENAI_TTS_MODEL", "gpt-realtime-2.1-mini"))
+    tts_voice: str = field(default_factory=lambda: os.getenv("OPENAI_TTS_VOICE", "marin"))
+    # Realtime models reason before speaking; "minimal" starts the audio in about a second.
+    tts_reasoning_effort: str = field(default_factory=lambda: os.getenv("OPENAI_TTS_REASONING_EFFORT", "minimal").strip())
+    openai_realtime_url: str = field(
+        default_factory=lambda: os.getenv("OPENAI_REALTIME_URL", "wss://api.openai.com/v1/realtime")
+    )
+    # Recordings: at most this many bytes (the API's own limit is 25 MB).
+    max_audio_bytes: int = field(default_factory=lambda: int(os.getenv("AGENT_MAX_AUDIO_BYTES", str(10 * 1024 * 1024))))
+    # Replies longer than this are read up to a sentence end; the rest stays on screen.
+    max_speech_chars: int = field(default_factory=lambda: int(os.getenv("AGENT_MAX_SPEECH_CHARS", "1500")))
+
 
 settings = Settings()

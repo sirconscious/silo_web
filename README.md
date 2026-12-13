@@ -8,7 +8,7 @@ a shared bridge). This repo turns the engine into a multi-user platform:
 | --- | --- | --- |
 | [`Silo.Api`](Silo.Api/README.md) | ASP.NET Core API around a vendored copy of the engine (`Silo.Api/Engine`). Containers, lifecycle, limits, packages (apk), web shell, live stats, logs + CSV, PDF reports; accounts, groups (tenants) with roles, invites (email + QR), two-factor login, site admin, quotas, network isolation between groups. Postgres via ADO.NET (DAO pattern). | 5014 |
 | [`silo_fronted`](silo_fronted/README.md) | Next.js + shadcn/ui web interface for all of the above, with a collapsible sidebar, a monitor, a logs page, a floating terminal and an **Assistant** page. | 3000 |
-| [`silo_Agent`](silo_Agent/README.md) | AI assistant (Python, FastAPI, LangGraph, OpenAI `gpt-5.6-luna`). Manages containers, members and (for admins) the site in plain words, acting as the logged-in user with exactly their permissions; destructive actions wait for Approve / Reject. | 5015 |
+| [`silo_Agent`](silo_Agent/README.md) | AI assistant (Python, FastAPI, LangGraph, OpenAI `gpt-5.6-luna`). Manages containers, members and (for admins) the site in plain words, acting as the logged-in user with exactly their permissions; destructive actions wait for Approve / Reject. Talk to it with the mic button: it transcribes any language and reads the reply aloud. | 5015 |
 
 ```
 browser ──▶ silo_fronted (:3000)

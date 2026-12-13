@@ -67,6 +67,23 @@ browser (Assistant page) ──cookie──▶ silo_Agent :5015 ──same cooki
   `token`, `tool_call`, `tool_result`, `confirm`, `error`, `done`. The run
   happens in a background task, so an approved action still finishes (and
   shows up in the history) if the page is closed.
+- **Voice.** The Assistant page has a microphone button. The browser
+  records (MediaRecorder) and sends the audio to the agent, which transcribes
+  it with OpenAI `gpt-transcribe` (the language is detected: Darija, Arabic,
+  French, English...). The transcript is shown in the chat and sent as a
+  normal message, so roles, tools and Approve / Reject are exactly the same
+  as typing; an approval is still a click. The reply to a spoken message is
+  read aloud in its own language: the agent streams it from
+  `gpt-realtime-2.1-mini` (Realtime API, told to read the text verbatim)
+  and the page plays it as it arrives (about 1 s to the first sound).
+  Markdown, code blocks and links are not read, and long replies stop at a
+  sentence after `AGENT_MAX_SPEECH_CHARS`. **AI voice on / Voice muted** in
+  the header turns the playback off (remembered in the browser). The OpenAI
+  key never reaches the browser; only logged-in users can call the voice
+  endpoints. The Speech API models (`gpt-4o-mini-tts`, `tts-1`) shut down on
+  2027-01-06, which is why the Realtime model is the default; setting
+  `OPENAI_TTS_MODEL=gpt-4o-mini-tts` uses `/v1/audio/speech` instead.
+  The microphone works only on `localhost` or https.
 - **CSRF.** POST and DELETE must come from an origin in `AGENT_ORIGINS`
   (the web UI), like the API's own check.
 
@@ -81,6 +98,7 @@ silo_Agent/
     ├── silo_client.py           async client for Silo.Api that forwards the user's cookie
     ├── tools.py                 the tools, per role, scoped to one group; confirm() = interrupt
     ├── graph.py                 LangGraph: model node ⇄ ToolNode, system prompt
+    ├── voice.py                 speech to text (gpt-transcribe), text to speech (Realtime / Speech API)
     └── app.py                   FastAPI: session, history, chat (SSE), CORS + Origin check
 ```
 
@@ -93,6 +111,8 @@ silo_Agent/
 | GET | `/api/agent/history?groupId=&conversation=` | the conversation and a pending confirmation |
 | POST | `/api/agent/chat` | `{ groupId, conversation, message }` or `{ groupId, conversation, resume: { id, approved } }` → SSE |
 | DELETE | `/api/agent/history?groupId=&conversation=` | forgets the conversation |
+| POST | `/api/agent/voice/transcribe` | body: the recording (`Content-Type: audio/webm`, `audio/ogg`, `audio/mp4`...) → `{ text, languages }` |
+| POST | `/api/agent/voice/speak` | `{ text }` → the text read aloud, streamed as 16-bit mono PCM at 24 kHz (`X-Audio-Format`) |
 
 ## Run
 
@@ -127,12 +147,20 @@ Settings (`.env` or environment): `OPENAI_MODEL`, `OPENAI_REASONING_EFFORT`
 with reasoning on `/v1/chat/completions`), `SILO_API_URL`, `SILO_PUBLIC_API_URL` (report links for the
 browser), `AGENT_DATABASE_URL`, `AGENT_DB_SCHEMA`, `AGENT_ORIGINS`,
 `AGENT_HOST`, `AGENT_PORT`, `AGENT_MAX_STEPS` (model + tool steps per message,
-default 30), `AGENT_MAX_MESSAGE_CHARS`.
+default 30), `AGENT_MAX_MESSAGE_CHARS`. Voice: `AGENT_VOICE` (default `true`),
+`OPENAI_STT_MODEL` (default `gpt-transcribe`), `OPENAI_TTS_MODEL` (default
+`gpt-realtime-2.1-mini`), `OPENAI_TTS_VOICE` (default `marin`),
+`OPENAI_TTS_REASONING_EFFORT` (default `minimal`, Realtime models only),
+`AGENT_MAX_AUDIO_BYTES` (default 10 MB), `AGENT_MAX_SPEECH_CHARS` (default 1500).
 
 ## Known limitations
 
 - One run at a time per conversation (a second message gets 409 until the
   first is done). Several conversations and users run in parallel.
+- Voice: the recording and the reply text are sent to OpenAI too. When the
+  assistant stops for a confirmation, the card is not read aloud: look at
+  the screen to approve or reject. Transcription of short Darija phrases
+  can mishear a word; the transcript is shown so you can see what was sent.
 - The model sees tool results, which include container names, IPs, process
   command lines, log messages and member emails of the group. They are sent
   to OpenAI.

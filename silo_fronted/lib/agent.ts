@@ -13,6 +13,15 @@ export interface ModelStatus {
   error: string | null
 }
 
+/** Voice: speech to text and text to speech, done by the agent (the OpenAI key stays there). */
+export interface VoiceStatus {
+  enabled: boolean
+  sttModel: string
+  ttsModel: string
+  voice: string
+  maxAudioBytes: number
+}
+
 export interface AgentSession {
   user: { id: number; name: string }
   /** id null: every group (the "All groups" view of site admins). */
@@ -22,6 +31,8 @@ export interface AgentSession {
   readOnly: boolean
   tools: string[]
   model: ModelStatus
+  /** Missing on an agent older than the voice feature. */
+  voice?: VoiceStatus
 }
 
 /** A confirmation the agent waits for (stop, delete, lower limits, member changes...). */
@@ -33,7 +44,7 @@ export interface Confirmation {
 }
 
 export type ChatItem =
-  | { role: "user"; text: string }
+  | { role: "user"; text: string; voice?: boolean }
   | { role: "assistant"; text: string }
   | {
       role: "tool"
@@ -58,12 +69,12 @@ export type AgentEvent =
   | { type: "error"; message: string }
   | { type: "done" }
 
-async function agentFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function agentFetch(path: string, init?: RequestInit): Promise<Response> {
   let res: Response
   try {
     res = await fetch(`${AGENT_URL}${path}`, {
       ...init,
-      headers: init?.body ? { "Content-Type": "application/json" } : undefined,
+      headers: init?.headers ?? (init?.body ? { "Content-Type": "application/json" } : undefined),
       cache: "no-store",
       credentials: "include",
     })

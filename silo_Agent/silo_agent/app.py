@@ -7,6 +7,8 @@
                                                  { groupId, conversation, resume: { id, approved } }
                                                  -> Server-Sent Events (see `stream_run`)
     DELETE /api/agent/history?groupId=&conversation=   forgets a conversation
+    POST   /api/agent/voice/transcribe            body: the recorded audio -> { text, languages }
+    POST   /api/agent/voice/speak                 { text } -> the text read aloud (PCM 16-bit, 24 kHz, streamed)
 
 Auth: the browser sends Silo's login cookie (silo_auth) to this server too
 (cookies are per host, not per port). The agent checks it with the Silo API
@@ -42,6 +44,7 @@ from .config import settings
 from .graph import build_graph
 from .silo_client import AUTH_COOKIE, SiloApiError, SiloClient
 from .tools import GroupContext, build_tools
+from . import voice
 
 log = logging.getLogger("silo_agent")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -120,6 +123,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE"],
     allow_headers=["Content-Type"],
+    expose_headers=["X-Audio-Format"],
 )
 
 
@@ -232,9 +236,19 @@ def messages_for_ui(messages: list[Any]) -> list[dict[str, Any]]:
 # --- endpoints ---------------------------------------------------------------
 
 
+def voice_status() -> dict[str, Any]:
+    return {
+        "enabled": settings.voice_enabled and bool(os.getenv("OPENAI_API_KEY")),
+        "sttModel": settings.stt_model,
+        "ttsModel": settings.tts_model,
+        "voice": settings.tts_voice,
+        "maxAudioBytes": settings.max_audio_bytes,
+    }
+
+
 @app.get("/api/agent/status")
 async def status():
-    return {**state.model_status, "maxMessageChars": settings.max_message_chars}
+    return {**state.model_status, "maxMessageChars": settings.max_message_chars, "voice": voice_status()}
 
 
 @app.post("/api/agent/status/recheck")
@@ -259,6 +273,7 @@ async def session(request: Request, groupId: int | None = Query(None)):
         "readOnly": "operate" not in ctx.permissions,
         "tools": [t.name for t in tools],
         "model": state.model_status,
+        "voice": voice_status(),
     }
 
 
@@ -342,6 +357,91 @@ async def chat(request: Request, body: ChatRequest):
         sse(queue),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- voice ---------------------------------------------------------------------
+
+
+async def require_user(request: Request) -> dict[str, Any]:
+    """Voice costs OpenAI usage: only logged-in Silo users may use it."""
+    if not settings.voice_enabled:
+        raise HTTPException(404, "Voice is turned off (AGENT_VOICE=false)")
+    if not os.getenv("OPENAI_API_KEY"):
+        raise HTTPException(503, "OPENAI_API_KEY is not set: put it in silo_Agent/.env and restart the agent")
+    token = request.cookies.get(AUTH_COOKIE)
+    if not token:
+        raise HTTPException(401, "Not logged in")
+    try:
+        return await SiloClient(settings.silo_api_url, token, state.http).get("/api/auth/me")
+    except SiloApiError as e:
+        if e.status in (401, 403):
+            raise HTTPException(e.status, e.title) from e
+        raise HTTPException(502, f"Silo API: {e}") from e
+
+
+@app.post("/api/agent/voice/transcribe")
+async def transcribe(request: Request):
+    """The body is the recording itself (Content-Type: audio/webm, audio/ogg, audio/mp4...)."""
+    await require_user(request)
+    content_type = request.headers.get("content-type", "")
+    if voice.audio_extension(content_type) is None:
+        raise HTTPException(415, f"Unsupported audio type '{content_type}'")
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > settings.max_audio_bytes:
+        raise HTTPException(413, "The recording is too long")
+    audio = bytearray()
+    async for chunk in request.stream():
+        audio += chunk
+        if len(audio) > settings.max_audio_bytes:
+            raise HTTPException(413, "The recording is too long")
+    if len(audio) < 100:
+        raise HTTPException(400, "The recording is empty")
+    try:
+        result = await voice.transcribe(bytes(audio), content_type)
+    except voice.VoiceError as e:
+        raise HTTPException(e.status, e.message) from e
+    if len(result["text"]) > settings.max_message_chars:
+        result["text"] = result["text"][: settings.max_message_chars]
+    return result
+
+
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+@app.post("/api/agent/voice/speak")
+async def speak(request: Request, body: SpeakRequest):
+    await require_user(request)
+    text = voice.speakable(body.text, settings.max_speech_chars)
+    if not text:
+        raise HTTPException(400, "Nothing to read aloud")
+    stream = voice.speak(text)
+    # The first chunk is awaited here, so a refused key or model is a proper HTTP error
+    # instead of a stream that just stops.
+    try:
+        first = await anext(stream)
+    except StopAsyncIteration:
+        raise HTTPException(502, "OpenAI returned no audio") from None
+    except voice.VoiceError as e:
+        raise HTTPException(e.status, e.message) from e
+
+    async def rest() -> AsyncIterator[bytes]:
+        yield first
+        try:
+            async for chunk in stream:
+                yield chunk
+        except voice.VoiceError as e:
+            log.warning("speech stopped: %s", e.message)
+
+    return StreamingResponse(
+        rest(),
+        media_type="application/octet-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "X-Audio-Format": f"pcm_s16le;rate={voice.SAMPLE_RATE};channels=1",
+        },
     )
 
 

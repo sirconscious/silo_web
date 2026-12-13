@@ -9,10 +9,14 @@ import {
   CheckIcon,
   ChevronRightIcon,
   LoaderCircleIcon,
+  MicIcon,
   RotateCcwIcon,
   SendIcon,
   ShieldAlertIcon,
+  SquareIcon,
   SquarePenIcon,
+  Volume2Icon,
+  VolumeOffIcon,
   WrenchIcon,
   XIcon,
 } from "lucide-react"
@@ -33,6 +37,9 @@ import {
 } from "@/lib/agent"
 import { ApiError } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import { MAX_RECORDING_SECONDS, Recorder, Speaker, micErrorMessage, transcribe, voiceSupported } from "@/lib/voice"
+
+const MUTED_KEY = "silo.assistant.muted"
 
 const SUGGESTIONS = [
   "What's running right now?",
@@ -69,6 +76,35 @@ function Chat({ groupId }: { groupId: number | undefined }) {
   const [input, setInput] = useState("")
   const bottom = useRef<HTMLDivElement>(null)
 
+  // Voice: the mic records, the agent transcribes; replies to spoken messages are read aloud.
+  const [canRecord, setCanRecord] = useState(false)
+  const [recording, setRecording] = useState<"idle" | "recording" | "transcribing">("idle")
+  const [elapsed, setElapsed] = useState(0)
+  const [muted, setMuted] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
+  const recorder = useRef<Recorder | null>(null)
+  const speaker = useRef<Speaker | null>(null)
+  const mutedRef = useRef(false)
+  /** The current turn started by voice: its replies (and those after Approve/Reject) are spoken. */
+  const voiceTurn = useRef(false)
+  /** What the assistant wrote during the current run, to read aloud at the end. */
+  const runText = useRef("")
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only checks after mount
+    setCanRecord(voiceSupported())
+    const m = localStorage.getItem(MUTED_KEY) === "1"
+    mutedRef.current = m
+    setMuted(m)
+    const sp = new Speaker(setSpeaking)
+    speaker.current = sp
+    return () => {
+      recorder.current?.cancel()
+      recorder.current = null
+      sp.close()
+    }
+  }, [])
+
   const load = useCallback(async () => {
     setLoadError(null)
     try {
@@ -95,6 +131,7 @@ function Chat({ groupId }: { groupId: number | undefined }) {
   const onEvent = useCallback((e: AgentEvent) => {
     switch (e.type) {
       case "token":
+        runText.current += e.text
         setItems((xs) => {
           const last = xs[xs.length - 1]
           if (last?.role === "assistant") return [...xs.slice(0, -1), { ...last, text: last.text + e.text }]
@@ -102,6 +139,7 @@ function Chat({ groupId }: { groupId: number | undefined }) {
         })
         break
       case "tool_call":
+        if (runText.current && !runText.current.endsWith("\n")) runText.current += "\n"
         setItems((xs) => [...xs, { role: "tool", id: e.id, name: e.name, args: e.args, result: null, status: "pending" }])
         break
       case "tool_result":
@@ -127,6 +165,7 @@ function Chat({ groupId }: { groupId: number | undefined }) {
     if (!conversation) return
     setBusy(true)
     setError(null)
+    runText.current = ""
     try {
       await agentApi.chat({ groupId: groupId ?? null, conversation, ...body }, onEvent)
     } catch (e) {
@@ -134,13 +173,19 @@ function Chat({ groupId }: { groupId: number | undefined }) {
     } finally {
       setBusy(false)
     }
+    const reply = runText.current.trim()
+    if (voiceTurn.current && !mutedRef.current && reply) {
+      speaker.current?.speak(reply).catch((e) => setError(`Couldn't read the reply aloud: ${describe(e)}`))
+    }
   }
 
-  function send(text: string) {
+  function send(text: string, spoken = false) {
     const message = text.trim()
     if (!message || busy || pending) return
-    setInput("")
-    setItems((xs) => [...xs, { role: "user", text: message }])
+    speaker.current?.stop()
+    voiceTurn.current = spoken
+    if (!spoken) setInput("")
+    setItems((xs) => [...xs, { role: "user", text: message, ...(spoken ? { voice: true } : {}) }])
     void run({ message })
   }
 
@@ -148,7 +193,81 @@ function Chat({ groupId }: { groupId: number | undefined }) {
     if (!pending) return
     const id = pending.id
     setPending(null)
+    speaker.current?.stop()
+    if (voiceTurn.current) speaker.current?.unlock()
     void run({ resume: { id, approved } })
+  }
+
+  async function startRecording() {
+    if (recording !== "idle" || busy || pending) return
+    setError(null)
+    speaker.current?.stop()
+    // Unlocked during the click, so the reply can be played when it arrives.
+    speaker.current?.unlock()
+    try {
+      recorder.current = await Recorder.start()
+      setElapsed(0)
+      setRecording("recording")
+    } catch (e) {
+      setError(micErrorMessage(e))
+    }
+  }
+
+  /** Stops the recording and sends what was said (or drops it with cancel). */
+  async function stopRecording(cancel = false) {
+    const rec = recorder.current
+    if (!rec) return
+    recorder.current = null
+    if (cancel) {
+      rec.cancel()
+      setRecording("idle")
+      return
+    }
+    setRecording("transcribing")
+    try {
+      const audio = await rec.stop()
+      if (audio.size < 1000) {
+        setError("Nothing was recorded. Click the microphone, speak, then click the red button to send.")
+        return
+      }
+      const { text } = await transcribe(audio)
+      if (!text.trim()) {
+        setError("I didn't catch anything. Try again, a little closer to the microphone.")
+        return
+      }
+      send(text, true)
+    } catch (e) {
+      setError(`Couldn't transcribe the recording: ${describe(e)}`)
+    } finally {
+      setRecording("idle")
+    }
+  }
+
+  // The timer below calls the latest stopRecording (it sees the current conversation).
+  const stopLatest = useRef<() => void>(() => {})
+  useEffect(() => {
+    stopLatest.current = () => void stopRecording()
+  })
+
+  useEffect(() => {
+    if (recording !== "recording") return
+    const started = Date.now()
+    const timer = setInterval(() => {
+      const s = Math.floor((Date.now() - started) / 1000)
+      setElapsed(s)
+      // The recording stops by itself at the limit, and what was said is sent.
+      if (s >= MAX_RECORDING_SECONDS) stopLatest.current()
+    }, 250)
+    return () => clearInterval(timer)
+  }, [recording])
+
+  function toggleMuted() {
+    const m = !muted
+    mutedRef.current = m
+    setMuted(m)
+    localStorage.setItem(MUTED_KEY, m ? "1" : "0")
+    if (m) speaker.current?.stop()
+    else speaker.current?.unlock()
   }
 
   async function newConversation() {
@@ -180,6 +299,8 @@ function Chat({ groupId }: { groupId: number | undefined }) {
   }
 
   const blocked = busy || pending !== null || !session.model.ok
+  const voiceOn = canRecord && session.voice?.enabled === true
+  const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
 
   return (
     <div className="flex h-[calc(100svh-8rem)] flex-col gap-4">
@@ -190,7 +311,30 @@ function Chat({ groupId }: { groupId: number | undefined }) {
         {session.readOnly && <Badge variant="secondary">read-only</Badge>}
         {session.siteRole === "admin" && <Badge variant="secondary">site admin</Badge>}
         <span className="text-xs text-muted-foreground">{session.model.model}</span>
-        <Button variant="outline" size="sm" className="ml-auto" onClick={newConversation} disabled={busy}>
+        {voiceOn && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto"
+            onClick={toggleMuted}
+            aria-pressed={!muted}
+            title={
+              muted
+                ? "Replies to spoken messages are not read aloud. Click to turn the voice on."
+                : "Replies to spoken messages are read aloud by an AI voice. Click to mute."
+            }
+          >
+            {muted ? <VolumeOffIcon /> : <Volume2Icon />}
+            {muted ? "Voice muted" : "AI voice on"}
+          </Button>
+        )}
+        <Button
+          variant="outline"
+          size="sm"
+          className={voiceOn ? undefined : "ml-auto"}
+          onClick={newConversation}
+          disabled={busy}
+        >
           <SquarePenIcon /> New conversation
         </Button>
       </div>
@@ -212,6 +356,14 @@ function Chat({ groupId }: { groupId: number | undefined }) {
                 <Item key={item.role === "tool" ? item.id : i} item={item} />
               ))}
               {pending && <ConfirmCard confirmation={pending} onAnswer={answer} />}
+              {speaking && (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Volume2Icon className="size-4 animate-pulse" /> Reading the reply aloud (AI voice)…
+                  <Button variant="ghost" size="xs" onClick={() => speaker.current?.stop()}>
+                    <SquareIcon /> Stop
+                  </Button>
+                </div>
+              )}
               {busy && !pending && (
                 <div className="flex items-center gap-2 text-sm text-muted-foreground">
                   <LoaderCircleIcon className="size-4 animate-spin" /> Working…
@@ -236,27 +388,64 @@ function Chat({ groupId }: { groupId: number | undefined }) {
           send(input)
         }}
       >
-        <Textarea
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault()
-              send(input)
+        {recording === "recording" ? (
+          <div className="flex min-h-14 flex-1 items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 text-sm">
+            <span className="size-2.5 animate-pulse rounded-full bg-destructive" />
+            <span className="font-medium">Listening…</span>
+            <span className="text-muted-foreground tabular-nums">
+              {clock(elapsed)} / {clock(MAX_RECORDING_SECONDS)}
+            </span>
+            <span className="hidden text-muted-foreground sm:inline">Any language. Click the red button to send.</span>
+            <Button type="button" variant="ghost" size="sm" className="ml-auto" onClick={() => void stopRecording(true)}>
+              <XIcon /> Cancel
+            </Button>
+          </div>
+        ) : recording === "transcribing" ? (
+          <div className="flex min-h-14 flex-1 items-center gap-2 rounded-lg border px-3 text-sm text-muted-foreground">
+            <LoaderCircleIcon className="size-4 animate-spin" /> Transcribing…
+          </div>
+        ) : (
+          <Textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                send(input)
+              }
+            }}
+            placeholder={
+              pending
+                ? "Approve or reject the action above first"
+                : session.readOnly
+                  ? "Ask about the containers, their usage or the logs…"
+                  : "Ask or tell the assistant what to do… (Shift+Enter for a new line)"
             }
-          }}
-          placeholder={
-            pending
-              ? "Approve or reject the action above first"
-              : session.readOnly
-                ? "Ask about the containers, their usage or the logs…"
-                : "Ask or tell the assistant what to do… (Shift+Enter for a new line)"
-          }
-          maxLength={4000}
-          rows={2}
-          className="min-h-14 resize-none bg-background"
-          disabled={!session.model.ok}
-        />
+            maxLength={4000}
+            rows={2}
+            className="min-h-14 resize-none bg-background"
+            disabled={!session.model.ok}
+          />
+        )}
+        {voiceOn && (
+          <Button
+            type="button"
+            size="icon-lg"
+            variant={recording === "recording" ? "destructive" : "outline"}
+            disabled={recording === "transcribing" || (recording === "idle" && blocked)}
+            onClick={() => void (recording === "recording" ? stopRecording() : startRecording())}
+            aria-label={recording === "recording" ? "Stop and send" : "Speak to the assistant"}
+            title={recording === "recording" ? "Stop and send" : "Speak to the assistant (any language)"}
+          >
+            {recording === "recording" ? (
+              <SquareIcon />
+            ) : recording === "transcribing" ? (
+              <LoaderCircleIcon className="animate-spin" />
+            ) : (
+              <MicIcon />
+            )}
+          </Button>
+        )}
         <Button type="submit" size="icon-lg" disabled={blocked || !input.trim()} aria-label="Send">
           {busy ? <LoaderCircleIcon className="animate-spin" /> : <SendIcon />}
         </Button>
@@ -292,7 +481,12 @@ function Item({ item }: { item: ChatItem }) {
   if (item.role === "user") {
     return (
       <div className="ml-auto max-w-[80%] rounded-2xl rounded-br-sm bg-primary px-4 py-2 text-sm whitespace-pre-wrap text-primary-foreground">
-        {item.text}
+        {item.voice && (
+          <span className="mb-0.5 flex items-center gap-1 text-[11px] opacity-75" dir="ltr">
+            <MicIcon className="size-3" /> Spoken, transcribed:
+          </span>
+        )}
+        <span dir="auto">{item.text}</span>
       </div>
     )
   }
