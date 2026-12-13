@@ -47,6 +47,7 @@ if [[ -d $CG ]]; then
     done
     if [[ -d $CG ]]; then
         echo "delete.sh: could not remove cgroup $CG" >&2
+        echo "silo-error: delete_busy" >&2  # read by the API (see common.sh)
         exit 1
     fi
 fi
@@ -60,6 +61,7 @@ fi
 if mounts=$(findmnt -rn -o TARGET | grep -F "$DIR"); then
     echo "delete.sh: mounts still active under $DIR, not deleting:" >&2
     echo "$mounts" >&2
+    echo "silo-error: delete_busy" >&2
     exit 1
 fi
 

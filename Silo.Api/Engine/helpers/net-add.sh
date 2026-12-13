@@ -60,6 +60,7 @@ fi
 #    8 characters would also end up here instead of sharing a veth.)
 if [[ -e /run/netns/$NETNS ]] || ip link show "$HOST_VETH" &>/dev/null; then
     echo "net-add.sh: network of container $ID already exists" >&2
+    echo "silo-error: network_conflict" >&2  # read by the API (see common.sh)
     exit 1
 fi
 

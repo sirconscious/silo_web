@@ -205,12 +205,19 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
         NotRootException => (503, "Not running as root"),
         ForbiddenOriginException => (403, "Forbidden"),
         PackageException => (422, "Package operation failed"),
+        ContainerActionException ce => (ce.Status, ce.Title),
         EmailException => (502, "Email failed"),
         _ => (500, "Engine or database error"),
     };
     context.Response.StatusCode = status;
     // apk's output tells the user what went wrong (e.g. "no such package").
-    var extensions = e is PackageException pe ? new Dictionary<string, object?> { ["output"] = pe.Output } : null;
+    // An engine failure: "code" for the UI, "output" for the raw details.
+    var extensions = e switch
+    {
+        PackageException pe => new Dictionary<string, object?> { ["output"] = pe.Output },
+        ContainerActionException ce => new Dictionary<string, object?> { ["code"] = ce.Code, ["output"] = ce.Output },
+        _ => null,
+    };
     await Results.Problem(title: title, detail: e?.Message, statusCode: status, extensions: extensions)
         .ExecuteAsync(context);
 }));

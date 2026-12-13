@@ -28,3 +28,18 @@ public class ConflictException(string message) : Exception(message);
 
 /// <summary>The group's quota doesn't allow it. Returned as 403 (forbidden by the quota).</summary>
 public class QuotaException(string message) : Exception(message);
+
+/// <summary>
+/// An engine action failed for a reason the user can understand (out of
+/// memory, missing image, network...). Built by EngineErrors from the
+/// engine's EngineException. Returned with its own status, plus "code"
+/// (stable, for the UI) and "output" (the raw script output).
+/// </summary>
+public class ContainerActionException(int status, string code, string title, string message, string output)
+    : Exception(message)
+{
+    public int Status { get; } = status;
+    public string Code { get; } = code;
+    public string Title { get; } = title;
+    public string Output { get; } = output;
+}

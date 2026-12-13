@@ -4,7 +4,7 @@ import { useState } from "react"
 import { GaugeIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { Field } from "@/components/create-container-dialog"
+import { Field, MemoryHint } from "@/components/create-container-dialog"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -16,6 +16,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 import { api, type Container, type UpdateLimitsRequest } from "@/lib/api"
+import { memoryWarning } from "@/lib/memory"
 import { toastError } from "@/lib/toast"
 
 export function LimitsDialog({
@@ -29,6 +30,14 @@ export function LimitsDialog({
 }) {
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [memory, setMemory] = useState(container.memory)
+  const memoryProblem = memoryWarning(memory)
+
+  // Each time it opens, start from the container's current values.
+  function changeOpen(next: boolean) {
+    if (next) setMemory(container.memory)
+    setOpen(next)
+  }
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -63,7 +72,7 @@ export function LimitsDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger render={<Button variant="outline" size={size} />}>
         <GaugeIcon /> Limits
       </DialogTrigger>
@@ -79,7 +88,14 @@ export function LimitsDialog({
             </DialogDescription>
           </DialogHeader>
           <div className="grid grid-cols-3 gap-3">
-            <Field name="memory" label="Memory" defaultValue={container.memory} required />
+            <Field
+              name="memory"
+              label="Memory"
+              value={memory}
+              onChange={(e) => setMemory(e.target.value)}
+              aria-invalid={memoryProblem?.level === "error" || undefined}
+              required
+            />
             <Field
               name="cpuPercent"
               label="CPU %"
@@ -98,8 +114,9 @@ export function LimitsDialog({
               required
             />
           </div>
+          <MemoryHint value={memory} />
           <DialogFooter>
-            <Button type="submit" disabled={busy}>
+            <Button type="submit" disabled={busy || memoryProblem?.level === "error"}>
               {busy ? "Saving…" : "Save"}
             </Button>
           </DialogFooter>

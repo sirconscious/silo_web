@@ -22,6 +22,8 @@ DIR=$DATA/containers/$ID
 ROOTFS=$DIR/rootfs
 CG=/sys/fs/cgroup/silo/$ID
 HELPERS=$(dirname "$(readlink -f "$0")")
+# silo_error, check_cgroups, wait_started (failure reasons for the API).
+source "$HELPERS/common.sh"
 
 # Not "HOSTNAME": bash already sets that variable to the host's name.
 HOSTNAME_ARG=$2
@@ -58,6 +60,18 @@ fi
 #    something we didn't create.
 if [[ -e $DIR || -e $CG || -e /run/netns/$NETNS ]]; then
     echo "start.sh: container $ID already exists" >&2
+    silo_error already_exists
+    exit 1
+fi
+
+# Checks of the host, before anything is created (nothing to clean up yet).
+if [[ ! -d $IMAGE ]]; then
+    echo "start.sh: base image $IMAGE not found (see the README: setup-alpine.sh)" >&2
+    silo_error image_missing
+    exit 1
+fi
+if ! check_cgroups start.sh; then
+    silo_error cgroup_unavailable
     exit 1
 fi
 
@@ -81,21 +95,38 @@ cleanup() {
 }
 trap cleanup ERR
 
+# A step failed for a known reason: say which, undo everything, stop.
+# Usage: some_command || fail <code> "<message>"
+fail() {
+    echo "start.sh: $2" >&2
+    silo_error "$1"
+    cleanup
+    exit 1
+}
+
 # 2. Copy the image. cp -a keeps owners, permissions and symlinks (Alpine's
 #    /bin is mostly symlinks to busybox). $ROOTFS must not exist yet: if it
 #    did, cp would copy the image *inside* it as $ROOTFS/alpine.
 mkdir -p "$DIR"
-cp -a "$IMAGE" "$ROOTFS"
+if ! copy_out=$(cp -a "$IMAGE" "$ROOTFS" 2>&1); then
+    echo "$copy_out" >&2
+    if [[ $copy_out == *"No space left on device"* ]]; then
+        fail disk_full "not enough disk space to copy the image"
+    fi
+    fail image_copy "could not copy the image to $ROOTFS"
+fi
 
 # 3. Parent cgroup for all Silo containers. In cgroups v2 a controller
 #    (cpu, memory, pids) is only available in a cgroup if its parent lists it
 #    in cgroup.subtree_control, so we enable them for the children of silo/.
-mkdir -p /sys/fs/cgroup/silo
-echo "+cpu +memory +pids" > /sys/fs/cgroup/silo/cgroup.subtree_control
+mkdir -p /sys/fs/cgroup/silo || fail cgroup_unavailable "could not create /sys/fs/cgroup/silo"
+echo "+cpu +memory +pids" > /sys/fs/cgroup/silo/cgroup.subtree_control \
+    || fail cgroup_unavailable "could not enable cpu, memory and pids for /sys/fs/cgroup/silo"
 
-# 4. The container's own cgroup and its limits.
-mkdir "$CG"
-echo "$MEMORY" > "$CG/memory.max"
+# 4. The container's own cgroup and its limits. The kernel checks each value:
+#    a refused write is a bad limit.
+mkdir "$CG" || fail cgroup_unavailable "could not create the cgroup $CG"
+echo "$MEMORY" > "$CG/memory.max" || fail invalid_limit "the kernel refused memory '$MEMORY'"
 # Without this, a container over its memory limit would be pushed to swap
 # instead of being killed. The file only exists if the host has swap support.
 if [[ -f $CG/memory.swap.max ]]; then
@@ -103,13 +134,13 @@ if [[ -f $CG/memory.swap.max ]]; then
 fi
 # cpu.max is "<quota> <period>" in microseconds: the cgroup may run <quota>
 # out of every <period>. 50% of one core = 50000 out of 100000.
-echo "$((CPU * 1000)) 100000" > "$CG/cpu.max"
-echo "$PIDS" > "$CG/pids.max"
+echo "$((CPU * 1000)) 100000" > "$CG/cpu.max" || fail invalid_limit "the kernel refused cpu $CPU%"
+echo "$PIDS" > "$CG/pids.max" || fail invalid_limit "the kernel refused pids $PIDS"
 
 # 5. The network: the shared bridge and NAT (only created the first time),
 #    then this container's own namespace, veth pair and IP.
-bash "$HELPERS/net-setup.sh"
-bash "$HELPERS/net-add.sh" "$ID" "$IP"
+bash "$HELPERS/net-setup.sh" || fail network_setup "could not set up the host network (bridge silo0, NAT)"
+bash "$HELPERS/net-add.sh" "$ID" "$IP" || fail network "could not create the network of container $ID"
 
 # DNS server for programs in the container. rm first: if the image had a
 # symlink here (e.g. to an absolute path), writing through it would change a
@@ -141,18 +172,13 @@ echo "$IP" > "$DIR/ip"
 setsid nsenter --net="/run/netns/$NETNS" \
     bash "$HELPERS/launch.sh" "$CG" "$ROOTFS" "$HOSTNAME_ARG" /bin/sh -c 'tail -f /dev/null' \
     < /dev/null > "$DIR/container.log" 2>&1 &
-echo $! > "$DIR/pid"
+LAUNCHER=$!
+echo "$LAUNCHER" > "$DIR/pid"
 
-# 7. Wait up to 2 seconds for a process to appear in the cgroup (launch.sh
-#    joins it as its very first step).
-for _ in $(seq 20); do
-    if [[ -n $(cat "$CG/cgroup.procs") ]]; then
-        exit 0
-    fi
-    sleep 0.1
-done
-
-echo "start.sh: container $ID did not start. Log:" >&2
-cat "$DIR/container.log" >&2
-cleanup
-exit 1
+# 7. Wait until the container command runs (up to 5 seconds). If it doesn't,
+#    wait_started prints why (out of memory, process limit, the log) and we
+#    undo everything.
+if ! wait_started start.sh "$ID" "$CG" "$LAUNCHER" "$DIR/container.log" 0 0; then
+    cleanup
+    exit 1
+fi

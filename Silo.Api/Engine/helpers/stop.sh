@@ -52,4 +52,5 @@ for _ in $(seq 50); do
 done
 
 echo "stop.sh: processes of container $ID still running after 5 seconds" >&2
+echo "silo-error: stop_timeout" >&2  # read by the API (see common.sh)
 exit 1

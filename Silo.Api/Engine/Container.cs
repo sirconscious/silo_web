@@ -16,6 +16,10 @@
 //     shell, instead of the API's own terminal (ShellSession.cs).
 //   - Isolate() / Unisolate() run net-isolate.sh: containers of different
 //     groups can't reach each other on the shared bridge.
+//   - A failed script throws EngineException with the reason the script
+//     gave ("silo-error: <code>", see helpers/common.sh), so the API can
+//     tell the user what went wrong in plain words. Start() also uses it
+//     for IP conflicts. OomKills reads the cgroup's out-of-memory counter.
 //
 // Core rule: C# organizes, bash acts. This class stores the settings, checks
 // they are valid, and calls the helper scripts in the right order. The
@@ -61,6 +65,39 @@ public class Container
 
     /// <summary>IP address, 10.0.0.2 to 10.0.0.254. Empty until set, or picked by Start().</summary>
     public string Ip { get; private set; } = "";
+
+    /// <summary>
+    /// API: how many times the kernel killed a process of this container for
+    /// going over its memory limit (the oom_kill counter of memory.events).
+    /// 0 if the cgroup doesn't exist. resume.sh makes a new cgroup, so it
+    /// counts since the last start.
+    /// </summary>
+    public int OomKills
+    {
+        get
+        {
+            try
+            {
+                string events = File.ReadAllText($"/sys/fs/cgroup/silo/{Id}/memory.events");
+                foreach (string line in events.Split('\n'))
+                {
+                    string[] parts = line.Split(' ');
+                    if (parts.Length == 2 && parts[0] == "oom_kill" && int.TryParse(parts[1], out int n))
+                    {
+                        return n;
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // no cgroup (never started, deleted, or after a reboot)
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+            return 0;
+        }
+    }
 
     /// <summary>
     /// True if the container's cgroup has at least one process. The kernel
@@ -194,12 +231,12 @@ public class Container
         {
             // No IP chosen: take the lowest free one.
             Ip = Enumerable.Range(2, 253).Select(n => $"10.0.0.{n}").FirstOrDefault(ip => !used.Contains(ip))
-                ?? throw new InvalidOperationException("no free IP left (at most 253 containers)");
+                ?? throw new EngineException("start", "no_free_ip", "no free IP left (at most 253 containers)");
         }
         else if (used.Contains(Ip))
         {
             // Checked again: another container may have taken it since SetIp().
-            throw new InvalidOperationException($"ip {Ip} is already used by another container");
+            throw new EngineException("start", "ip_in_use", $"ip {Ip} is already used by another container");
         }
 
         RunScript("start.sh", Id, Hostname, Memory, CpuPercent.ToString(), MaxPids.ToString(), Ip);
@@ -403,7 +440,7 @@ public class Container
 
         if (process.ExitCode != 0)
         {
-            throw new Exception($"{script} failed (exit code {process.ExitCode}): {stderr.Result.Trim()}");
+            throw EngineException.FromScript(script, process.ExitCode, stderr.Result);
         }
     }
 
@@ -430,5 +467,50 @@ public class Container
             info.ArgumentList.Add(arg);
         }
         return info;
+    }
+}
+
+/// <summary>
+/// API: an engine action failed. <see cref="Code"/> says why, in a word the
+/// API can explain to the user: the reason a helper script printed as
+/// "silo-error: &lt;code&gt;" (see helpers/common.sh), or "script_failed" when
+/// it gave none. <see cref="Output"/> is the script's stderr without those
+/// lines: the raw details.
+/// </summary>
+public class EngineException(string script, string code, string output, int exitCode = 0)
+    : Exception(exitCode == 0 ? output : $"{script} failed (exit code {exitCode}): {output}")
+{
+    private const string Marker = "silo-error:";
+
+    /// <summary>The script ("start.sh") or engine step ("start") that failed.</summary>
+    public string Script { get; } = script;
+
+    public string Code { get; } = code;
+
+    public string Output { get; } = output;
+
+    public int ExitCode { get; } = exitCode;
+
+    /// <summary>Reads the reason out of a failed script's stderr.</summary>
+    public static EngineException FromScript(string script, int exitCode, string stderr)
+    {
+        string? code = null;
+        var raw = new List<string>();
+        foreach (string line in stderr.Split('\n'))
+        {
+            string trimmed = line.Trim();
+            if (trimmed.StartsWith(Marker, StringComparison.Ordinal))
+            {
+                // The first reason wins: the innermost script knows the most.
+                code ??= trimmed[Marker.Length..].Trim();
+                continue;
+            }
+            raw.Add(line.TrimEnd());
+        }
+        if (string.IsNullOrEmpty(code) || !Regex.IsMatch(code, "^[a-z_]{1,40}\\z"))
+        {
+            code = "script_failed";
+        }
+        return new EngineException(script, code, string.Join('\n', raw).Trim(), exitCode);
     }
 }

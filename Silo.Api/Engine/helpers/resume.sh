@@ -29,6 +29,8 @@ DIR=$DATA/containers/$ID
 ROOTFS=$DIR/rootfs
 CG=/sys/fs/cgroup/silo/$ID
 HELPERS=$(dirname "$(readlink -f "$0")")
+# silo_error, check_cgroups, wait_started (failure reasons for the API).
+source "$HELPERS/common.sh"
 
 HOSTNAME_ARG=$2
 MEMORY=$3
@@ -55,6 +57,7 @@ fi
 # 1. The container must exist (created by start.sh) and be stopped.
 if [[ ! -d $ROOTFS ]]; then
     echo "resume.sh: container $ID has no files (was it deleted?)" >&2
+    silo_error files_missing
     exit 1
 fi
 if [[ -f $CG/cgroup.procs && -n $(cat "$CG/cgroup.procs") ]]; then
@@ -62,40 +65,52 @@ if [[ -f $CG/cgroup.procs && -n $(cat "$CG/cgroup.procs") ]]; then
     exit 1
 fi
 
-# 2. The cgroup (gone after a reboot), with the current limits.
-mkdir -p /sys/fs/cgroup/silo
-echo "+cpu +memory +pids" > /sys/fs/cgroup/silo/cgroup.subtree_control
-mkdir -p "$CG"
-echo "$MEMORY" > "$CG/memory.max"
+# A step failed for a known reason: say which and stop. Nothing is removed
+# (see above).
+# Usage: some_command || fail <code> "<message>"
+fail() {
+    echo "resume.sh: $2" >&2
+    silo_error "$1"
+    exit 1
+}
+
+# 2. The cgroup (gone after a reboot), with the current limits. A cgroup left
+#    by stop.sh is empty: remove it and make a new one, so its counters
+#    (oom_kill...) only count this run. If the kernel still holds it, keep it.
+check_cgroups resume.sh || fail cgroup_unavailable "cgroups v2 with cpu, memory and pids is needed"
+if [[ -d $CG && -z $(cat "$CG/cgroup.procs") ]]; then
+    rmdir "$CG" 2>/dev/null || true
+fi
+mkdir -p /sys/fs/cgroup/silo || fail cgroup_unavailable "could not create /sys/fs/cgroup/silo"
+echo "+cpu +memory +pids" > /sys/fs/cgroup/silo/cgroup.subtree_control \
+    || fail cgroup_unavailable "could not enable cpu, memory and pids for /sys/fs/cgroup/silo"
+mkdir -p "$CG" || fail cgroup_unavailable "could not create the cgroup $CG"
+echo "$MEMORY" > "$CG/memory.max" || fail invalid_limit "the kernel refused memory '$MEMORY'"
 if [[ -f $CG/memory.swap.max ]]; then
     echo 0 > "$CG/memory.swap.max"
 fi
-echo "$((CPU * 1000)) 100000" > "$CG/cpu.max"
-echo "$PIDS" > "$CG/pids.max"
+echo "$((CPU * 1000)) 100000" > "$CG/cpu.max" || fail invalid_limit "the kernel refused cpu $CPU%"
+echo "$PIDS" > "$CG/pids.max" || fail invalid_limit "the kernel refused pids $PIDS"
 
 # 3. The network. net-setup.sh only adds what is missing (and puts silo0 back
 #    in firewalld's trusted zone after a reload). The namespace survives a
 #    stop, but not a reboot.
-bash "$HELPERS/net-setup.sh"
+bash "$HELPERS/net-setup.sh" || fail network_setup "could not set up the host network (bridge silo0, NAT)"
 if [[ ! -e /run/netns/$NETNS ]]; then
-    bash "$HELPERS/net-add.sh" "$ID" "$IP"
+    bash "$HELPERS/net-add.sh" "$ID" "$IP" || fail network "could not create the network of container $ID"
 fi
 echo "$IP" > "$DIR/ip"
+
+# Counters before the launch: the cgroup may be the one kept from before.
+OOM_BEFORE=$(cgroup_event "$CG" memory.events oom_kill)
+PIDS_BEFORE=$(cgroup_event "$CG" pids.events max)
 
 # 4. Launch, exactly like step 6 of start.sh (see the comments there).
 setsid nsenter --net="/run/netns/$NETNS" \
     bash "$HELPERS/launch.sh" "$CG" "$ROOTFS" "$HOSTNAME_ARG" /bin/sh -c 'tail -f /dev/null' \
     < /dev/null > "$DIR/container.log" 2>&1 &
-echo $! > "$DIR/pid"
+LAUNCHER=$!
+echo "$LAUNCHER" > "$DIR/pid"
 
-# 5. Wait up to 2 seconds for a process to appear in the cgroup.
-for _ in $(seq 20); do
-    if [[ -n $(cat "$CG/cgroup.procs") ]]; then
-        exit 0
-    fi
-    sleep 0.1
-done
-
-echo "resume.sh: container $ID did not start. Log:" >&2
-cat "$DIR/container.log" >&2
-exit 1
+# 5. Wait until the container command runs (see start.sh). The files stay.
+wait_started resume.sh "$ID" "$CG" "$LAUNCHER" "$DIR/container.log" "$OOM_BEFORE" "$PIDS_BEFORE"

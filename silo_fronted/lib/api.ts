@@ -59,8 +59,10 @@ export class ApiError extends Error {
     public status: number,
     public title: string,
     public detail?: string,
-    /** apk's output, when a package operation failed (422). */
+    /** Raw output: apk's for a package operation, the engine scripts' for a container action. */
     public output?: string,
+    /** Why an engine action failed, e.g. "out_of_memory" (see Silo.Api/Services/EngineErrors.cs). */
+    public code?: string,
   ) {
     super(detail ? `${title}: ${detail}` : title)
   }
@@ -95,11 +97,13 @@ async function toApiError(res: Response) {
   let title = res.statusText || `HTTP ${res.status}`
   let detail: string | undefined
   let output: string | undefined
+  let code: string | undefined
   try {
     const body = await res.json()
     title = body.title ?? title
     detail = body.detail ?? undefined
     output = body.output ?? undefined
+    code = body.code ?? undefined
     // ASP.NET validation problems: { errors: { field: [messages] } }
     if (!detail && body.errors) {
       detail = Object.values(body.errors as Record<string, string[]>)
@@ -109,7 +113,7 @@ async function toApiError(res: Response) {
   } catch {
     // body wasn't JSON
   }
-  return new ApiError(res.status, title, detail, output)
+  return new ApiError(res.status, title, detail, output, code)
 }
 
 const json = (body: unknown) => JSON.stringify(body)

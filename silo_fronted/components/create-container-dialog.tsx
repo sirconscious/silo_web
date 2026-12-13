@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { PlusIcon } from "lucide-react"
+import { PlusIcon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -18,6 +18,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SimpleSelect } from "@/components/simple-select"
 import { api, type CreateContainerRequest, type Group } from "@/lib/api"
+import { memoryWarning } from "@/lib/memory"
 import { toastError } from "@/lib/toast"
 
 /** Empty fields are left out, so the engine's defaults (lowered to the group's quota) apply. */
@@ -59,6 +60,8 @@ export function CreateContainerDialog({
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [picked, setPicked] = useState<string>("")
+  const [memory, setMemory] = useState("")
+  const memoryProblem = memoryWarning(memory)
   const target = group ?? choices.find((g) => String(g.id) === picked) ?? null
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
@@ -111,7 +114,14 @@ export function CreateContainerDialog({
           )}
           <div className="grid grid-cols-2 gap-3">
             <Field name="hostname" label="Hostname" placeholder="silo" className="col-span-2" />
-            <Field name="memory" label="Memory" placeholder="100M" />
+            <Field
+              name="memory"
+              label="Memory"
+              placeholder="100M"
+              value={memory}
+              onChange={(e) => setMemory(e.target.value)}
+              aria-invalid={memoryProblem?.level === "error" || undefined}
+            />
             <Field
               name="cpuPercent"
               label="CPU %"
@@ -123,8 +133,12 @@ export function CreateContainerDialog({
             <Field name="maxPids" label="Max processes" placeholder="20" type="number" min={1} />
             <Field name="ip" label="IP" placeholder="auto (10.0.0.x)" />
           </div>
+          <MemoryHint value={memory} />
           <DialogFooter>
-            <Button type="submit" disabled={busy || !target}>
+            <Button
+              type="submit"
+              disabled={busy || !target || memoryProblem?.level === "error"}
+            >
               {busy ? "Creating…" : "Create"}
             </Button>
           </DialogFooter>
@@ -145,5 +159,22 @@ export function Field({
       <Label htmlFor={name}>{label}</Label>
       <Input id={name} name={name} {...props} />
     </div>
+  )
+}
+
+/** A warning under the fields when a memory limit is too low (or has no unit). */
+export function MemoryHint({ value }: { value: string }) {
+  const w = memoryWarning(value)
+  if (!w) return null
+  return (
+    <p
+      role={w.level === "error" ? "alert" : "status"}
+      className={`flex items-start gap-1.5 text-xs ${
+        w.level === "error" ? "text-destructive" : "text-amber-600 dark:text-amber-400"
+      }`}
+    >
+      <TriangleAlertIcon className="mt-px size-3.5 shrink-0" />
+      <span>Memory: {w.text}</span>
+    </p>
   )
 }

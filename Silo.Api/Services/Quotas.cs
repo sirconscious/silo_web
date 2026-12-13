@@ -26,6 +26,25 @@ public static partial class Quotas
         return n > long.MaxValue / unit ? long.MaxValue : n * unit;
     }
 
+    /// <summary>
+    /// The least memory a container may get. Starting one (bash, unshare,
+    /// the mounts of init.sh) takes about 2 to 3 MB; below that the kernel
+    /// kills it while it starts. A bare number is bytes, so "20" is refused
+    /// here instead of failing at start.
+    /// </summary>
+    public const long MinMemoryBytes = 4L << 20;
+
+    /// <summary>Throws ArgumentException (400) if a memory limit is too low to start a container.</summary>
+    public static void CheckMinimum(string memory)
+    {
+        if (MemoryBytes(memory) >= MinMemoryBytes) return;
+        string hint = memory.All(char.IsAsciiDigit)
+            ? $" A number without a unit is bytes: did you mean {memory}M?"
+            : "";
+        throw new ArgumentException(
+            $"memory {memory} is too little to start a container: use at least 4M (64M or more is safer).{hint}");
+    }
+
     /// <summary>The engine's default memory, or the quota if it is lower.</summary>
     public static string DefaultMemory(GroupRecord group, string engineDefault) =>
         MemoryBytes(engineDefault) <= MemoryBytes(group.MaxMemory) ? engineDefault : group.MaxMemory;

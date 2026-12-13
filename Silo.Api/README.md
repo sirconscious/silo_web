@@ -29,6 +29,7 @@ Silo.Api/
 │   ├── Email/                     IEmailSender: ResendEmailSender, LogEmailSender; templates
 │   ├── ReportService.cs           gathers the PDF report's data (usage, processes, packages, events)
 │   ├── ReportDocument.cs          the PDF layout (QuestPDF)
+│   ├── EngineErrors.cs            engine failure code -> status, title, plain message
 │   └── Errors.cs                  NotFoundException (404), NotRootException (503)
 ├── Dao/                           DAO pattern, plain ADO.NET (Npgsql), parameterized SQL
 │   ├── IContainerDao.cs / ContainerDao.cs
@@ -141,8 +142,34 @@ Defaults (from the engine): hostname `silo`, memory `100M`, cpu `50`, pids
 Errors are problem details (`{ title, detail, status }`): 400 invalid value,
 401 not logged in, 403 not allowed (role, group not active, over quota,
 foreign Origin), 404 unknown id or another group's, 409 wrong state (e.g. start a running container) or IP taken,
-503 not running as root, 500 a script or the DB failed (`detail` has the
-script's error).
+503 not running as root, 500 the DB failed.
+
+When the engine fails (start, stop, limits, delete), the answer says why in
+plain words and adds two fields: `code`, a stable reason the UI can rely on,
+and `output`, the raw script output (shown collapsed in the UI). The helper
+scripts print the reason as a `silo-error: <code>` line on stderr
+(`Engine/helpers/common.sh`); `Services/EngineErrors.cs` turns it into a
+status, a title and one sentence that says what to do.
+
+| code | status | when |
+|---|---|---|
+| `out_of_memory` | 422 | the kernel killed the container while it started (memory limit too low) |
+| `pids_limit` | 422 | a fork failed: Max processes too low |
+| `invalid_limit` | 422 | the kernel refused a limit |
+| `image_missing` | 503 | `/var/lib/silo/images/alpine` isn't there (run setup-alpine.sh) |
+| `cgroup_unavailable` | 503 | no cgroups v2 with cpu, memory and pids |
+| `network_setup` / `network_isolation` | 503 | bridge/NAT (iptables) or group rules (nftables) failed |
+| `network` | 500 | the container's namespace/veth/IP failed |
+| `disk_full` | 507 | no space left to copy the image |
+| `files_missing` | 409 | a stopped container's files are gone |
+| `already_exists` / `network_conflict` | 409 | leftovers of an earlier run with the same ID |
+| `ip_in_use` / `no_free_ip` | 409 | IP conflict |
+| `stop_timeout`, `delete_busy`, `not_started` | 500 / 409 / 409 | stop, delete, limits |
+| `launch_failed` | 500 | anything else while starting (the log is in `output`) |
+
+Memory below 4M is refused (400) on create and on limits: starting a
+container takes 2 to 3 MB, and a number without a unit is bytes (`20` is
+20 bytes, not 20 MB).
 
 A container object:
 

@@ -79,6 +79,7 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
             c.SetMemory(request.Memory ?? Quotas.DefaultMemory(group, c.Memory));
             c.SetCpu(request.CpuPercent ?? Math.Min(c.CpuPercent, group.MaxCpuPercent));
             c.SetPids(request.MaxPids ?? Math.Min(c.MaxPids, group.MaxPids));
+            Quotas.CheckMinimum(c.Memory);
             Quotas.Check(group, c.Memory, c.CpuPercent, c.MaxPids);
 
             // The IP is reserved now, not at Start: the engine only knows the
@@ -179,6 +180,7 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
             {
                 throw new ArgumentException("give at least one of memory, cpuPercent, maxPids");
             }
+            if (request.Memory != null) Quotas.CheckMinimum(request.Memory);
             Quotas.Check(group, request.Memory ?? record.Memory,
                 request.CpuPercent ?? record.CpuPercent, request.MaxPids ?? record.MaxPids);
             if (record.Status == ContainerStatus.Running)
@@ -210,6 +212,13 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
                 {
                     ToEngine(record).Delete();
                     Container.Unisolate(id);
+                }
+                catch (EngineException e)
+                {
+                    ContainerActionException error = EngineErrors.Explain(e, record);
+                    logger.LogError(e, "delete failed for container {Id}", id);
+                    await events.InsertAsync(id, "error", $"delete failed: {EngineErrors.ForLog(error)}");
+                    throw error;
                 }
                 catch (Exception e)
                 {
@@ -323,6 +332,14 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
             {
                 message = action(record, ToEngine(record));
             }
+            catch (EngineException e)
+            {
+                // The engine said why: log it, then tell the user in plain words.
+                ContainerActionException error = EngineErrors.Explain(e, record);
+                logger.LogError(e, "{Event} failed for container {Id} ({Code})", eventType, id, error.Code);
+                await events.InsertAsync(id, "error", $"{eventType}: {EngineErrors.ForLog(error)}");
+                throw error;
+            }
             catch (Exception e) when (e is not ArgumentException and not InvalidOperationException and not NotRootException)
             {
                 // A script failed: keep a trace. (Bad input is not logged.)
@@ -364,13 +381,19 @@ public class ContainerService(IContainerDao containers, IEventDao events, ILogge
             return;
         }
         record.Status = actual;
+        string message = $"found {actual} on the system (reboot, crash, or a change outside the API)";
         if (actual == ContainerStatus.Stopped)
         {
             record.StoppedAt = DateTime.UtcNow;
+            // The kernel's out-of-memory killer is the usual "crash".
+            int kills = ToEngine(record).OomKills;
+            if (kills > 0)
+            {
+                message = $"found stopped, most likely out of memory: the kernel killed {kills} process(es) for going over its memory limit ({record.Memory}). Raise the memory in Limits before starting it again.";
+            }
         }
         await containers.UpdateAsync(record);
-        await events.InsertAsync(record.Id, "status_changed",
-            $"found {actual} on the system (reboot, crash, or a change outside the API)");
+        await events.InsertAsync(record.Id, "status_changed", message);
     }
 
     private static Container ToEngine(ContainerRecord r) =>

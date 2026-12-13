@@ -43,11 +43,17 @@ fi
 # 1. The cgroup only exists while the container exists.
 if [[ ! -d $CG ]]; then
     echo "set-limits.sh: container $ID has no cgroup (not started?)" >&2
+    echo "silo-error: not_started" >&2  # read by the API (see common.sh)
     exit 1
 fi
 
 # 2. Write the new limits. The kernel checks each value: an invalid one makes
-#    the write fail, and set -e stops the script with an error.
-echo "$MEMORY" > "$CG/memory.max"
-echo "$((CPU * 1000)) 100000" > "$CG/cpu.max"  # 50% = 50000 us out of every 100000 us
-echo "$PIDS" > "$CG/pids.max"
+#    the write fail, and we stop with the reason for the API (see common.sh).
+refused() {
+    echo "set-limits.sh: the kernel refused $1" >&2
+    echo "silo-error: invalid_limit" >&2
+    exit 1
+}
+echo "$MEMORY" > "$CG/memory.max" || refused "memory '$MEMORY'"
+echo "$((CPU * 1000)) 100000" > "$CG/cpu.max" || refused "cpu $CPU%"  # 50% = 50000 us out of every 100000 us
+echo "$PIDS" > "$CG/pids.max" || refused "pids $PIDS"
