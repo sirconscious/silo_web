@@ -1,0 +1,174 @@
+SILO - COMMAND CHEAT SHEET
+==========================
+
+All paths are relative to the repo root: ~/programing/silo_gui
+Run each long-running part in its own terminal tab.
+
+  Part              Folder          Port   Runs as
+  ----------------  --------------  -----  ------------------
+  Postgres 17       (Docker)        5433   docker
+  API               publish/        5014   root (sudo)
+  Web UI (Next.js)  silo_fronted/   3000   you
+  AI agent          silo_Agent/     5015   you
+
+
+------------------------------------------------------------
+0. ONE-TIME SETUP (only on a new machine)
+------------------------------------------------------------
+
+Alpine root filesystem (from the Silo-2 engine repo, not this one):
+
+    sudo bash scripts/setup-alpine.sh
+
+Postgres container (the password must match ConnectionStrings:Silo
+in Silo.Api/appsettings.json):
+
+    docker run -d --name my-postgres -p 5433:5432 \
+      -e POSTGRES_USER=silo -e POSTGRES_PASSWORD=<password> \
+      -e POSTGRES_DB=mydb postgres:17
+
+Agent key: copy the example and put your OpenAI key in OPENAI_API_KEY
+(and the Postgres password in AGENT_DATABASE_URL). .env is gitignored.
+
+    cp silo_Agent/.env.example silo_Agent/.env
+
+Web UI packages:
+
+    cd silo_fronted && npm install
+
+Optional, invitation emails (without it, emails go to the API log):
+
+    cd Silo.Api && ~/.dotnet/dotnet user-secrets set "Resend:ApiKey" "re_..."
+
+
+------------------------------------------------------------
+1. START EVERYTHING (in this order)
+------------------------------------------------------------
+
+1) Postgres (after a reboot the container is stopped):
+
+    docker start my-postgres
+
+2) Build the API (only after code changes in Silo.Api).
+   Use ~/.dotnet/dotnet: /usr/bin/dotnet is broken on this machine.
+   Self-contained, because root's PATH has no dotnet.
+
+    cd ~/programing/silo_gui/Silo.Api
+    DOTNET_ROOT=~/.dotnet ~/.dotnet/dotnet publish -c Release -r linux-x64 --self-contained -o ../publish
+
+   (Safer while the API runs: publish to ../publish.new, stop the API,
+    then mv publish publish.old && mv publish.new publish.)
+
+3) Run the API as root (tables are created at startup):
+
+    cd ~/programing/silo_gui/publish && sudo ./Silo.Api
+
+   -> http://localhost:5014
+
+4) Web UI:
+
+    cd ~/programing/silo_gui/silo_fronted && npm run dev
+
+   -> http://localhost:3000   (sign up here)
+
+5) Make yourself site admin (after signing up; no sudo needed):
+
+    cd ~/programing/silo_gui/publish && ./Silo.Api make-admin mehdielbakouri0@gmail.com
+
+6) AI agent (optional, needs silo_Agent/.env with the OpenAI key):
+
+    cd ~/programing/silo_gui/silo_Agent && uv sync && uv run python -m silo_agent
+
+   -> http://localhost:5015   (used by the Assistant page in the sidebar)
+
+
+------------------------------------------------------------
+2. STOP
+------------------------------------------------------------
+
+Ctrl-C in the terminal that runs it, or by port:
+
+    sudo fuser -k 5014/tcp       # API (root, so sudo)
+    fuser -k 5015/tcp            # agent
+    fuser -k 3000/tcp            # web UI
+    docker stop my-postgres      # database (data is kept)
+
+Do NOT use "pkill -f" with a broad pattern: it can kill other things.
+
+
+------------------------------------------------------------
+3. PURGE (reset Silo to a clean state) - DESTRUCTIVE
+------------------------------------------------------------
+
+Deletes every container, every user/group/invite/2FA/log in the
+database and the agent's history. The Alpine image is kept.
+Run as your normal user (NOT with sudo); it asks for sudo itself.
+The API must be published first (publish/Silo.Api must exist).
+
+    cd ~/programing/silo_gui && ./purge --email mehdielbakouri0@gmail.com
+
+  - type "purge" to confirm (or add --yes to skip the question)
+  - add --no-agent to not restart the agent
+  - it stops the API and agent, wipes, then restarts both in the background
+  - when it says "Sign up now": go to http://localhost:3000, sign up with
+    that same email, and the script makes you site admin by itself
+  - the web UI on :3000 keeps running; everyone is logged out
+
+Help:
+
+    ./purge --help
+
+
+------------------------------------------------------------
+4. LOGS
+------------------------------------------------------------
+
+  API started by you:      in its terminal
+  API started by purge:    /tmp/silo-api.log
+  Agent started by purge:  /tmp/silo-agent.log
+  Web UI:                  in its terminal
+  Container events:        Logs page in the web UI (CSV export there)
+
+    tail -f /tmp/silo-api.log
+    tail -f /tmp/silo-agent.log
+
+Database shell:
+
+    docker exec -it my-postgres psql -U silo -d mydb
+
+
+------------------------------------------------------------
+5. TROUBLESHOOTING
+------------------------------------------------------------
+
+"Address already in use" / port already in use
+    Something still runs on that port. Free it, then start again:
+        sudo fuser -k 5014/tcp      (or 5015 / 3000 without sudo)
+    See what holds it:
+        sudo ss -ltnp | grep -E '5014|5015|3000|5433'
+
+API can't connect to the database
+    docker start my-postgres, and check the password in
+    Silo.Api/appsettings.json matches the container's.
+
+Container won't start: memory limit
+    Always give a unit: 128M, 512M, 1G. A bare number means bytes
+    ("20" = 20 bytes) and the kernel refuses it. Minimum is 4M.
+
+Mic button does nothing / no permission prompt
+    Browsers only allow the microphone on http://localhost or https.
+    Open the UI as http://localhost:3000 (not the machine's IP).
+    The agent must also be running (port 5015) with a valid OpenAI key.
+
+Assistant page says the agent is unreachable
+    Start the agent (section 1, step 6) and check /tmp/silo-agent.log
+    or its terminal. OPENAI_API_KEY must be set in silo_Agent/.env.
+
+make-admin says the account doesn't exist
+    Sign up in the web UI first, with exactly that email, then rerun it.
+
+Everyone got logged out
+    Normal after a purge (login keys are regenerated). Sign in again.
+
+API code changes don't show up
+    Republish (section 1, step 2), then restart the API.
