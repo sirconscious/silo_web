@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+#
+# purge - reset Silo to a clean state. DESTRUCTIVE.
+#
+# Usage: ./purge --email <admin email> [--yes] [--no-agent]
+#        (or set SILO_ADMIN_EMAIL instead of --email)
+#
+# Run it as your normal user from anywhere; it uses sudo for the root parts
+# (it asks for your password once). Steps:
+#
+#   1. stop the API (:5014) and the agent (:5015)
+#   2. delete every container: processes, cgroups, network namespaces,
+#      veths, leaked mounts, files under /var/lib/silo/containers
+#      (the Alpine image in /var/lib/silo/images is kept)
+#   3. remove the host network leftovers: bridge silo0, its iptables NAT and
+#      forward rules, the nftables isolation tables (start.sh recreates them)
+#   4. wipe the database: every API table (users, groups, members, invites,
+#      2FA, containers, events, keys) and the agent's schema
+#   5. start the API again (it recreates its tables), then the agent
+#   6. wait for you to sign up in the web UI with the admin email, then make
+#      that account the site admin with "Silo.Api make-admin"
+#
+# Why sign up instead of creating the account here: make-admin only promotes
+# an existing account, and signing up yourself means the password never goes
+# through this script, its arguments or the API's environment.
+#
+# The web UI (next dev on :3000) is left running: it keeps no data. Everyone
+# is logged out, because the login keys are regenerated with the database.
+#
+# Settings (environment variables): PG_CONTAINER (my-postgres), PG_USER (silo),
+# PG_DB (mydb), AGENT_SCHEMA (agent).
+
+set -euo pipefail
+
+ADMIN_EMAIL=${SILO_ADMIN_EMAIL:-}
+ASSUME_YES=0
+START_AGENT=1
+
+PG_CONTAINER=${PG_CONTAINER:-my-postgres}
+PG_USER=${PG_USER:-silo}
+PG_DB=${PG_DB:-mydb}
+AGENT_SCHEMA=${AGENT_SCHEMA:-agent}
+
+REPO=$(dirname "$(readlink -f "$0")")
+PUBLISH=$REPO/publish
+HELPERS=$PUBLISH/helpers
+AGENT_DIR=$REPO/silo_Agent
+API_LOG=/tmp/silo-api.log
+AGENT_LOG=/tmp/silo-agent.log
+DATA=/var/lib/silo
+
+usage() {
+    sed -n 5,6p "$0" | cut -c3- >&2
+    exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --yes|-y) ASSUME_YES=1 ;;
+        --email) [[ $# -ge 2 ]] || usage; ADMIN_EMAIL=$2; shift ;;
+        --no-agent) START_AGENT=0 ;;
+        -h|--help) sed -n '2,31p' "$0" | cut -c3-; exit 0 ;;
+        *) usage ;;
+    esac
+    shift
+done
+[[ -n $ADMIN_EMAIL ]] || usage
+ADMIN_EMAIL=$(tr '[:upper:]' '[:lower:]' <<<"$ADMIN_EMAIL")
+
+step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# --- checks -----------------------------------------------------------------
+
+if [[ $EUID -eq 0 ]]; then
+    die "run ./purge as your normal user (not with sudo): it calls sudo itself, and the agent and make-admin must run as you"
+fi
+# Also keeps quotes out of the SQL below.
+if [[ ! $ADMIN_EMAIL =~ ^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]+$ ]]; then
+    die "invalid email '$ADMIN_EMAIL'"
+fi
+[[ -x $PUBLISH/Silo.Api ]] || die "$PUBLISH/Silo.Api not found: publish the API first (see README.md)"
+[[ -f $HELPERS/delete.sh ]] || die "$HELPERS/delete.sh not found"
+command -v docker >/dev/null || die "docker not found"
+
+DOCKER=(docker)
+if ! docker info &>/dev/null; then
+    DOCKER=(sudo docker)
+fi
+
+# --- confirmation -----------------------------------------------------------
+
+cat <<EOF
+This deletes EVERYTHING in Silo on this machine:
+  - every container (running or not) and its files
+  - every user, group, member, invite, 2FA secret and log in database '$PG_DB'
+  - the agent's conversation history (schema '$AGENT_SCHEMA')
+Afterwards $ADMIN_EMAIL becomes the only site admin (after you sign up again).
+EOF
+if [[ $ASSUME_YES -ne 1 ]]; then
+    read -r -p "Type 'purge' to continue: " answer
+    [[ $answer == purge ]] || die "cancelled, nothing was changed"
+fi
+
+sudo -v || die "sudo is needed"
+# Keep the sudo ticket alive while the script runs (signing up can take a while).
+(while kill -0 "$$" 2>/dev/null; do sudo -n true 2>/dev/null; sleep 50; done) &
+KEEPALIVE=$!
+trap 'kill "$KEEPALIVE" 2>/dev/null || true' EXIT
+
+# --- 1. stop the services ---------------------------------------------------
+
+step "Stopping the API (:5014) and the agent (:5015)"
+sudo fuser -k 5014/tcp 2>/dev/null || echo "API was not running"
+sudo fuser -k 5015/tcp 2>/dev/null || echo "agent was not running"
+sleep 1
+
+# --- 2. containers ----------------------------------------------------------
+
+step "Deleting every container"
+mapfile -t ids < <(
+    {
+        sudo find "$DATA/containers" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null || true
+        find /sys/fs/cgroup/silo -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null || true
+        ip netns list 2>/dev/null | awk '{print $1}' | sed -n 's/^silo-//p'
+    } | grep -E '^[0-9a-f]{12}$' | sort -u || true
+)
+failed=0
+for id in "${ids[@]}"; do
+    echo "- $id"
+    # A mount that leaked onto the host would make delete.sh refuse (on purpose:
+    # rm -rf could go through it). Unmounting deletes nothing, so detach them
+    # first, deepest first.
+    findmnt -rn -o TARGET | { grep -F "$DATA/containers/$id/" || true; } | sort -r \
+        | while read -r m; do
+            echo "  unmounting leaked mount $m"
+            sudo umount -l "$m" || true
+        done
+    if ! sudo bash "$HELPERS/delete.sh" "$id"; then
+        warn "could not fully delete container $id (see above)"
+        failed=1
+    fi
+done
+[[ ${#ids[@]} -gt 0 ]] || echo "no containers"
+sudo rmdir /sys/fs/cgroup/silo 2>/dev/null || true
+
+# --- 3. host network leftovers ----------------------------------------------
+
+step "Removing network leftovers (bridge silo0, NAT and isolation rules)"
+# Namespaces whose id didn't look like a Silo id.
+for ns in $(ip netns list 2>/dev/null | awk '{print $1}' | grep '^silo-' || true); do
+    echo "- netns $ns"
+    sudo ip netns delete "$ns" || true
+done
+# Veths still plugged into silo0 (only those: docker's veths are left alone).
+if ip link show silo0 &>/dev/null; then
+    for veth in $(ip -o link show master silo0 | awk -F': ' '{print $2}' | cut -d@ -f1); do
+        echo "- veth $veth"
+        sudo ip link delete "$veth" || true
+    done
+    if systemctl is-active --quiet firewalld \
+        && sudo firewall-cmd --quiet --zone=trusted --query-interface=silo0; then
+        sudo firewall-cmd --quiet --zone=trusted --remove-interface=silo0 || true
+    fi
+    echo "- bridge silo0"
+    sudo ip link delete silo0
+fi
+# The iptables rules net-setup.sh adds (-D removes one copy; loop for duplicates).
+del_rule() {
+    local table=$1 chain=$2
+    shift 2
+    while sudo iptables -t "$table" -C "$chain" "$@" 2>/dev/null; do
+        sudo iptables -t "$table" -D "$chain" "$@"
+    done
+}
+if command -v iptables >/dev/null; then
+    del_rule nat POSTROUTING -s 10.0.0.0/24 ! -o silo0 -j MASQUERADE
+    del_rule filter FORWARD -i silo0 -j ACCEPT
+    del_rule filter FORWARD -o silo0 -j ACCEPT
+fi
+for family in bridge inet; do
+    if sudo nft delete table "$family" silo_isolation 2>/dev/null; then
+        echo "- nft table $family silo_isolation"
+    fi
+done
+
+# --- 4. database ------------------------------------------------------------
+
+step "Wiping database '$PG_DB' (container $PG_CONTAINER)"
+if [[ $("${DOCKER[@]}" inspect -f '{{.State.Running}}' "$PG_CONTAINER" 2>/dev/null) != true ]]; then
+    echo "starting $PG_CONTAINER"
+    "${DOCKER[@]}" start "$PG_CONTAINER" >/dev/null
+fi
+for _ in $(seq 30); do
+    "${DOCKER[@]}" exec "$PG_CONTAINER" pg_isready -q -U "$PG_USER" -d "$PG_DB" && break
+    sleep 1
+done
+psql() { "${DOCKER[@]}" exec -i "$PG_CONTAINER" psql -v ON_ERROR_STOP=1 -qAt -U "$PG_USER" -d "$PG_DB" "$@"; }
+psql <<SQL
+SET client_min_messages = warning;
+DROP SCHEMA IF EXISTS "$AGENT_SCHEMA" CASCADE;
+DO \$\$
+DECLARE r record;
+BEGIN
+    FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+        EXECUTE format('DROP TABLE IF EXISTS public.%I CASCADE', r.tablename);
+    END LOOP;
+END \$\$;
+SQL
+echo "all tables dropped"
+
+# --- 5. start the services --------------------------------------------------
+
+step "Starting the API (log: $API_LOG)"
+# shellcheck disable=SC2016  # $1 and $2 are expanded by the inner bash
+sudo bash -c 'cd "$1" && setsid nohup ./Silo.Api >"$2" 2>&1 </dev/null &' _ "$PUBLISH" "$API_LOG"
+ready=0
+for _ in $(seq 60); do
+    if curl -s -o /dev/null http://localhost:5014/; then ready=1; break; fi
+    sleep 1
+done
+[[ $ready -eq 1 ]] || die "the API did not start within 60 s; see $API_LOG"
+echo "API is up on http://localhost:5014 (tables recreated)"
+
+if [[ $START_AGENT -eq 1 ]]; then
+    if [[ -f $AGENT_DIR/.env ]] && command -v uv >/dev/null; then
+        step "Starting the agent (log: $AGENT_LOG)"
+        (cd "$AGENT_DIR" && setsid nohup uv run python -m silo_agent >"$AGENT_LOG" 2>&1 </dev/null &)
+        echo "agent starting on http://localhost:5015"
+    else
+        warn "agent not started (needs silo_Agent/.env and uv); start it yourself if you use it"
+    fi
+fi
+
+# --- 6. admin ---------------------------------------------------------------
+
+step "Making $ADMIN_EMAIL the site admin"
+echo "Sign up now at http://localhost:3000 with $ADMIN_EMAIL (Ctrl-C to stop waiting;"
+echo "you can promote later with: cd publish && ./Silo.Api make-admin $ADMIN_EMAIL)"
+until [[ $(psql -c "SELECT 1 FROM users WHERE email = '$ADMIN_EMAIL'" </dev/null 2>/dev/null) == 1 ]]; do
+    sleep 2
+done
+(cd "$PUBLISH" && ./Silo.Api make-admin "$ADMIN_EMAIL")
+
+step "Done"
+[[ $failed -eq 0 ]] || warn "some containers could not be fully deleted (see the warnings above)"
+echo "Silo is clean. $ADMIN_EMAIL is the site admin. API log: $API_LOG"
